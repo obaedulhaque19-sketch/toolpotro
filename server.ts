@@ -50,6 +50,7 @@ interface PublicSoftwareMeta {
   tagline: string;
   description: string;
   thumbnailUrl: string;
+  licenseGroupId: string;
   price: number;
   downloadsCount: number;
 }
@@ -108,6 +109,7 @@ async function fetchPublicSoftwareMeta(softwareId: string): Promise<PublicSoftwa
       tagline: fields.tagline?.stringValue || '',
       description: fields.description?.stringValue || '',
       thumbnailUrl: fields.thumbnailUrl?.stringValue || '',
+      licenseGroupId: fields.licenseGroupId?.stringValue?.trim() || '',
       price: Number(fields.price?.doubleValue ?? fields.price?.integerValue ?? 0),
       downloadsCount: Number(
         fields.downloadsCount?.integerValue ?? fields.downloadsCount?.doubleValue ?? 0
@@ -712,10 +714,15 @@ interface FirestoreLicenseDoc {
   orderId: string;
   softwareId: string;
   softwareName: string;
+  planId?: string;
   planName: string;
   durationDays: number;
   currency: string;
   amount: number;
+  originalAmount?: number;
+  discountAmount?: number;
+  couponCode?: string;
+  pricingSource?: 'server' | 'legacy';
   paymentMethod?: 'bkash' | 'nagad' | 'free';
   senderPhone?: string;
   trxId: string;
@@ -765,15 +772,30 @@ async function fetchLicenseDoc(licenseKey: string): Promise<FirestoreLicenseDoc 
     const methodRaw = f.paymentMethod?.stringValue;
     const resubMethodRaw = f.resubmittedPaymentMethod?.stringValue;
 
+    const pricingSourceRaw = f.pricingSource?.stringValue;
     return {
       licenseKey: f.licenseKey?.stringValue || licenseKey,
       orderId: f.orderId?.stringValue || '',
       softwareId: f.softwareId?.stringValue || '',
       softwareName: f.softwareName?.stringValue || 'Toolpotro Software',
+      planId: f.planId?.stringValue || undefined,
       planName: f.planName?.stringValue || 'Standard',
       durationDays: Number(f.durationDays?.integerValue ?? 0),
       currency: f.currency?.stringValue || 'BDT',
       amount: Number(f.amount?.doubleValue ?? f.amount?.integerValue ?? 0),
+      originalAmount:
+        f.originalAmount !== undefined
+          ? Number(f.originalAmount?.doubleValue ?? f.originalAmount?.integerValue ?? 0)
+          : undefined,
+      discountAmount:
+        f.discountAmount !== undefined
+          ? Number(f.discountAmount?.doubleValue ?? f.discountAmount?.integerValue ?? 0)
+          : undefined,
+      couponCode: f.couponCode?.stringValue?.toUpperCase().trim() || undefined,
+      pricingSource:
+        pricingSourceRaw === 'server' || pricingSourceRaw === 'legacy'
+          ? pricingSourceRaw
+          : undefined,
       paymentMethod:
         methodRaw === 'bkash' || methodRaw === 'nagad' || methodRaw === 'free'
           ? methodRaw
@@ -799,10 +821,26 @@ async function fetchLicenseDoc(licenseKey: string): Promise<FirestoreLicenseDoc 
   }
 }
 
+interface FirestoreOrderPaymentMeta {
+  orderId: string;
+  softwareId: string;
+  planId?: string;
+  currency: 'BDT' | 'USD';
+  amount: number;
+  originalAmount?: number;
+  discountAmount?: number;
+  couponCode?: string;
+  pricingSource?: 'server' | 'legacy';
+  paymentMethod?: string;
+  senderPhone?: string;
+  status?: string;
+  licenseKey?: string;
+}
+
 async function fetchOrderPaymentMeta(
   orderId: string
-): Promise<{ paymentMethod?: string; senderPhone?: string } | null> {
-  if (!orderId) return null;
+): Promise<FirestoreOrderPaymentMeta | null> {
+  if (!orderId || !/^[a-zA-Z0-9_-]{1,128}$/.test(orderId)) return null;
   const token = await getFirebaseAdminAccessToken();
   if (!token) return null;
   const cfg = getFirebasePublicConfig();
@@ -818,18 +856,46 @@ async function fetchOrderPaymentMeta(
     });
     if (!resp.ok) return null;
     const json = (await resp.json()) as {
-      fields?: Record<string, { stringValue?: string }>;
+      fields?: Record<
+        string,
+        { stringValue?: string; integerValue?: string; doubleValue?: number }
+      >;
     };
+    const f = json.fields;
+    if (!f) return null;
+    const pricingSourceRaw = f.pricingSource?.stringValue;
     return {
-      paymentMethod: json.fields?.paymentMethod?.stringValue?.trim().toLowerCase(),
-      senderPhone: json.fields?.senderPhone?.stringValue?.trim(),
+      orderId,
+      softwareId: f.softwareId?.stringValue || '',
+      planId: f.planId?.stringValue || undefined,
+      currency: f.currency?.stringValue === 'USD' ? 'USD' : 'BDT',
+      amount: Number(f.amount?.doubleValue ?? f.amount?.integerValue ?? 0),
+      originalAmount:
+        f.originalAmount !== undefined
+          ? Number(f.originalAmount?.doubleValue ?? f.originalAmount?.integerValue ?? 0)
+          : undefined,
+      discountAmount:
+        f.discountAmount !== undefined
+          ? Number(f.discountAmount?.doubleValue ?? f.discountAmount?.integerValue ?? 0)
+          : undefined,
+      couponCode: f.couponCode?.stringValue?.toUpperCase().trim() || undefined,
+      pricingSource:
+        pricingSourceRaw === 'server' || pricingSourceRaw === 'legacy'
+          ? pricingSourceRaw
+          : undefined,
+      paymentMethod: f.paymentMethod?.stringValue?.trim().toLowerCase(),
+      senderPhone: f.senderPhone?.stringValue?.trim(),
+      status: f.status?.stringValue || undefined,
+      licenseKey: f.licenseKey?.stringValue?.trim().toUpperCase() || undefined,
     };
   } catch {
     return null;
   }
 }
 
-async function fetchSmsTransactionFromFirestore(trxId: string): Promise<StoredSmsReceipt | null> {
+async function fetchSmsTransactionDocWithMeta(
+  trxId: string
+): Promise<{ receipt: StoredSmsReceipt; updateTime?: string } | null> {
   const token = await getFirebaseAdminAccessToken();
   if (!token) return null;
   const cfg = getFirebasePublicConfig();
@@ -846,6 +912,7 @@ async function fetchSmsTransactionFromFirestore(trxId: string): Promise<StoredSm
     });
     if (!resp.ok) return null;
     const json = (await resp.json()) as {
+      updateTime?: string;
       fields?: Record<
         string,
         { stringValue?: string; integerValue?: string; doubleValue?: number }
@@ -860,21 +927,346 @@ async function fetchSmsTransactionFromFirestore(trxId: string): Promise<StoredSm
       statusRaw === 'matched' || statusRaw === 'ignored' ? statusRaw : 'unused';
 
     return {
-      trxId: (f.trxId?.stringValue || trxId).toUpperCase().trim(),
-      provider,
-      sender: f.sender?.stringValue || provider,
-      amount: Number(f.amount?.doubleValue ?? f.amount?.integerValue ?? 0),
-      senderPhone: f.senderPhone?.stringValue || '',
-      rawMessage: f.rawMessage?.stringValue || '',
-      receivedAtMs: Number(f.receivedAtMs?.integerValue ?? Date.now()),
-      matchedOrderId: f.matchedOrderId?.stringValue || undefined,
-      matchedLicenseKey: f.matchedLicenseKey?.stringValue || undefined,
-      status,
-      syncedToFirestore: true,
+      updateTime: json.updateTime,
+      receipt: {
+        trxId: (f.trxId?.stringValue || trxId).toUpperCase().trim(),
+        provider,
+        sender: f.sender?.stringValue || provider,
+        amount: Number(f.amount?.doubleValue ?? f.amount?.integerValue ?? 0),
+        senderPhone: f.senderPhone?.stringValue || '',
+        rawMessage: f.rawMessage?.stringValue || '',
+        receivedAtMs: Number(f.receivedAtMs?.integerValue ?? Date.now()),
+        matchedOrderId: f.matchedOrderId?.stringValue || undefined,
+        matchedLicenseKey: f.matchedLicenseKey?.stringValue || undefined,
+        status,
+        syncedToFirestore: true,
+      },
     };
   } catch {
     return null;
   }
+}
+
+async function fetchSmsTransactionFromFirestore(trxId: string): Promise<StoredSmsReceipt | null> {
+  const res = await fetchSmsTransactionDocWithMeta(trxId);
+  return res ? res.receipt : null;
+}
+
+// ---------------------------------------------------------------------------
+// Authoritative Server-Side Pricing & Coupon Helpers
+// ---------------------------------------------------------------------------
+function roundMoney2(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  return Math.max(0, Math.round(val * 100) / 100);
+}
+
+function getTodayInDhakaYmd(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function generateSecureLicenseKey(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(12);
+  const seg = (offset: number) =>
+    Array.from({ length: 4 }, (_, i) => alphabet[bytes[offset + i] % alphabet.length]).join('');
+  return `TP-${seg(0)}-${seg(4)}-${seg(8)}`;
+}
+
+function generateSecureOrderId(nowMs: number): string {
+  const suffix = crypto.randomBytes(4).toString('hex');
+  return `ord_${nowMs}_${suffix}`;
+}
+
+interface FirestorePlanRecord {
+  id: string;
+  name: string;
+  durationDays: number;
+  price: number;
+}
+
+interface FirestoreSoftwarePricingDoc {
+  id: string;
+  name: string;
+  platform: string;
+  status: string;
+  pricingMode: 'free' | 'paid_download' | 'freemium_license';
+  currency: 'BDT' | 'USD';
+  price: number;
+  plans: FirestorePlanRecord[];
+  gracePeriodHours?: number;
+  maxDevices: number;
+}
+
+interface FirestoreCouponDoc {
+  code: string;
+  discountType: 'percentage' | 'flat';
+  discountValue: number;
+  scope: 'all' | 'specific';
+  targetSoftwareIds: string[];
+  expiryDate: string;
+  usageLimit: number;
+  usedCount: number;
+  active: boolean;
+  updateTime?: string;
+}
+
+interface FirestoreRestValue {
+  stringValue?: string;
+  integerValue?: string;
+  doubleValue?: number;
+  booleanValue?: boolean;
+  arrayValue?: { values?: FirestoreRestValue[] };
+  mapValue?: { fields?: Record<string, FirestoreRestValue> };
+}
+
+function readNum(v?: FirestoreRestValue, fallback = 0): number {
+  if (!v) return fallback;
+  const raw = v.doubleValue ?? v.integerValue;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+async function fetchSoftwareDocFresh(softwareId: string): Promise<FirestoreSoftwarePricingDoc | null> {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(softwareId)) return null;
+  const cfg = getFirebasePublicConfig();
+  if (!cfg.projectId || !cfg.apiKey) return null;
+
+  const token = await getFirebaseAdminAccessToken();
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    cfg.projectId
+  )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/software/${encodeURIComponent(
+    softwareId
+  )}`;
+  const endpoint = token ? baseUrl : `${baseUrl}?key=${encodeURIComponent(cfg.apiKey)}`;
+
+  try {
+    const resp = await fetch(endpoint, {
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as { fields?: Record<string, FirestoreRestValue> };
+    const f = json.fields;
+    if (!f) return null;
+
+    const plansRaw = f.plans?.arrayValue?.values || [];
+    const plans: FirestorePlanRecord[] = [];
+    for (const pVal of plansRaw) {
+      const pf = pVal.mapValue?.fields;
+      if (!pf) continue;
+      const pName = String(pf.name?.stringValue || '').trim();
+      if (!pName) continue;
+      plans.push({
+        id: String(pf.id?.stringValue || '').trim() || pName.toLowerCase().replace(/[^a-z0-9_-]+/g, '_'),
+        name: pName.slice(0, 80),
+        durationDays: Math.max(0, Math.min(36500, Math.floor(readNum(pf.durationDays, 365)))),
+        price: roundMoney2(readNum(pf.price, 0)),
+      });
+    }
+
+    const modeRaw = f.pricingMode?.stringValue;
+    const pricingMode: FirestoreSoftwarePricingDoc['pricingMode'] =
+      modeRaw === 'free' || modeRaw === 'freemium_license' || modeRaw === 'paid_download'
+        ? modeRaw
+        : readNum(f.price, 0) > 0
+        ? 'paid_download'
+        : 'free';
+
+    const graceVal = f.gracePeriodHours;
+    const gracePeriodHours =
+      graceVal !== undefined ? Math.max(0, Math.min(168, readNum(graceVal, 2))) : undefined;
+
+    return {
+      id: softwareId,
+      name: String(f.name?.stringValue || 'Toolpotro Software').slice(0, 120),
+      platform: String(f.platform?.stringValue || 'Cross-Platform').slice(0, 40),
+      status: String(f.status?.stringValue || 'active'),
+      pricingMode,
+      currency: f.currency?.stringValue === 'USD' ? 'USD' : 'BDT',
+      price: roundMoney2(readNum(f.price, 0)),
+      plans,
+      gracePeriodHours,
+      maxDevices: Math.max(1, Math.min(50, Math.floor(readNum(f.maxDevices, 1)))),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchCouponDocFresh(couponCode: string): Promise<FirestoreCouponDoc | null> {
+  const clean = couponCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  if (!clean || clean.length < 2 || clean.length > 40) return null;
+  const cfg = getFirebasePublicConfig();
+  if (!cfg.projectId || !cfg.apiKey) return null;
+
+  const token = await getFirebaseAdminAccessToken();
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    cfg.projectId
+  )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/coupons/${encodeURIComponent(clean)}`;
+  const endpoint = token ? baseUrl : `${baseUrl}?key=${encodeURIComponent(cfg.apiKey)}`;
+
+  try {
+    const resp = await fetch(endpoint, {
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as {
+      updateTime?: string;
+      fields?: Record<string, FirestoreRestValue>;
+    };
+    const f = json.fields;
+    if (!f) return null;
+    const targetIds = (f.targetSoftwareIds?.arrayValue?.values || [])
+      .map((v) => v.stringValue || '')
+      .filter(Boolean);
+    return {
+      code: String(f.code?.stringValue || clean).toUpperCase().trim(),
+      discountType: f.discountType?.stringValue === 'flat' ? 'flat' : 'percentage',
+      discountValue: readNum(f.discountValue, 0),
+      scope: f.scope?.stringValue === 'specific' ? 'specific' : 'all',
+      targetSoftwareIds: targetIds,
+      expiryDate: String(f.expiryDate?.stringValue || '').trim(),
+      usageLimit: Math.max(0, Math.floor(readNum(f.usageLimit, 0))),
+      usedCount: Math.max(0, Math.floor(readNum(f.usedCount, 0))),
+      active: Boolean(f.active?.booleanValue),
+      updateTime: json.updateTime,
+    };
+  } catch {
+    return null;
+  }
+}
+
+let cachedDefaultGraceHours: { value: number; expiresAtMs: number } | null = null;
+async function fetchDefaultGraceHoursCached(): Promise<number> {
+  const now = Date.now();
+  if (cachedDefaultGraceHours && cachedDefaultGraceHours.expiresAtMs > now) {
+    return cachedDefaultGraceHours.value;
+  }
+  const cfg = getFirebasePublicConfig();
+  if (!cfg.projectId || !cfg.apiKey) return 2;
+  try {
+    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      cfg.projectId
+    )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/settings/payment?key=${encodeURIComponent(
+      cfg.apiKey
+    )}`;
+    const resp = await fetch(endpoint, { signal: AbortSignal.timeout(2500) });
+    if (!resp.ok) {
+      cachedDefaultGraceHours = { value: 2, expiresAtMs: now + 60_000 };
+      return 2;
+    }
+    const json = (await resp.json()) as { fields?: Record<string, FirestoreRestValue> };
+    const val = Math.max(0, Math.min(168, readNum(json.fields?.defaultGraceHours, 2)));
+    cachedDefaultGraceHours = { value: val, expiresAtMs: now + 60_000 };
+    return val;
+  } catch {
+    return 2;
+  }
+}
+
+function evaluateCouponForSoftware(
+  coupon: FirestoreCouponDoc | null,
+  softwareId: string,
+  basePrice: number
+):
+  | { ok: true; discountAmount: number; finalAmount: number }
+  | { ok: false; code: 'coupon_invalid' | 'coupon_expired' | 'coupon_limit_reached' | 'coupon_not_applicable'; message: string } {
+  if (!coupon || !coupon.active) {
+    return { ok: false, code: 'coupon_invalid', message: 'Invalid or inactive coupon code.' };
+  }
+  const todayDhaka = getTodayInDhakaYmd();
+  if (coupon.expiryDate && coupon.expiryDate < todayDhaka) {
+    return { ok: false, code: 'coupon_expired', message: 'This coupon code has expired.' };
+  }
+  if (coupon.usageLimit <= 0 || coupon.usedCount >= coupon.usageLimit) {
+    return { ok: false, code: 'coupon_limit_reached', message: 'This coupon has reached its usage limit.' };
+  }
+  if (coupon.scope === 'specific' && !coupon.targetSoftwareIds.includes(softwareId)) {
+    return {
+      ok: false,
+      code: 'coupon_not_applicable',
+      message: 'This coupon is not valid for the selected software.',
+    };
+  }
+  if (!Number.isFinite(coupon.discountValue) || coupon.discountValue <= 0) {
+    return { ok: false, code: 'coupon_invalid', message: 'Invalid coupon discount value.' };
+  }
+  const discountAmount =
+    coupon.discountType === 'percentage'
+      ? roundMoney2((basePrice * Math.min(100, coupon.discountValue)) / 100)
+      : roundMoney2(Math.min(basePrice, coupon.discountValue));
+  const finalAmount = roundMoney2(Math.max(0, basePrice - discountAmount));
+  return { ok: true, discountAmount, finalAmount };
+}
+
+async function resolveAuthoritativeOrderAmount(params: {
+  orderMeta: FirestoreOrderPaymentMeta | null;
+  lic: FirestoreLicenseDoc | null;
+}): Promise<{ expectedAmount: number; found: boolean; pricingSource?: 'server' | 'legacy' }> {
+  const { orderMeta, lic } = params;
+  if (!orderMeta && !lic) {
+    return { expectedAmount: 0, found: false };
+  }
+
+  // Server-locked price snapshot always takes highest precedence (zero extra reads!)
+  if (orderMeta?.pricingSource === 'server') {
+    return {
+      expectedAmount: roundMoney2(orderMeta.amount),
+      found: true,
+      pricingSource: 'server',
+    };
+  }
+  if (lic?.pricingSource === 'server') {
+    return {
+      expectedAmount: roundMoney2(lic.amount),
+      found: true,
+      pricingSource: 'server',
+    };
+  }
+
+  // Legacy pre-upgrade record: prefer Firestore order doc (admin-read), fallback to license doc.
+  // Never accept client-supplied req.body.amount.
+  const storedAmount = roundMoney2(orderMeta ? orderMeta.amount : lic ? lic.amount : 0);
+  if (storedAmount > 0) {
+    return { expectedAmount: storedAmount, found: true, pricingSource: 'legacy' };
+  }
+
+  // If a legacy record somehow has amount <= 0, verify against catalog so forged zero-amount cannot pass.
+  const softwareId = orderMeta?.softwareId || lic?.softwareId || '';
+  if (softwareId) {
+    const sw = await fetchSoftwareDocFresh(softwareId);
+    if (sw && sw.pricingMode !== 'free') {
+      const planId = orderMeta?.planId || lic?.planId;
+      const plan =
+        sw.plans.length > 0
+          ? sw.plans.find((p) => p.id === planId) || sw.plans[0]
+          : null;
+      const base = plan ? plan.price : sw.price;
+      const couponCode = orderMeta?.couponCode || lic?.couponCode;
+      if (couponCode) {
+        const coupon = await fetchCouponDocFresh(couponCode);
+        const evalRes = evaluateCouponForSoftware(coupon, sw.id, base);
+        if (evalRes.ok) {
+          return { expectedAmount: evalRes.finalAmount, found: true, pricingSource: 'legacy' };
+        }
+      }
+      if (base > 0) {
+        return { expectedAmount: base, found: true, pricingSource: 'legacy' };
+      }
+    }
+  }
+
+  return { expectedAmount: storedAmount, found: true, pricingSource: 'legacy' };
 }
 
 async function isTrxIdAlreadyVerifiedElsewhere(
@@ -1144,20 +1536,29 @@ async function persistSmsAndVerifyViaServiceAccount(
       let expectedPhone = isResubmitted
         ? docFields.resubmittedPhone?.stringValue || docFields.senderPhone?.stringValue
         : docFields.senderPhone?.stringValue;
+      let expectedAmount = licAmount;
+      const licPricingSource = docFields.pricingSource?.stringValue;
 
-      if ((!expectedProvider || !expectedPhone) && ordId) {
+      if ((!expectedProvider || !expectedPhone || licPricingSource !== 'server') && ordId) {
         const orderMeta = await fetchOrderPaymentMeta(ordId);
         if (orderMeta) {
           if (!expectedProvider) expectedProvider = orderMeta.paymentMethod;
           if (!expectedPhone) expectedPhone = orderMeta.senderPhone;
+          if (orderMeta.pricingSource === 'server' || (orderMeta.amount > 0 && expectedAmount <= 0)) {
+            expectedAmount = orderMeta.amount;
+          }
         }
+      }
+
+      if (expectedAmount <= 0) {
+        continue;
       }
 
       const check = evaluateSmsMatch({
         receipt,
         expectedProvider,
         expectedPhone,
-        expectedAmount: licAmount,
+        expectedAmount,
         targetOrderId: ordId,
         targetLicenseKey: licKey,
       });
@@ -1243,6 +1644,18 @@ async function startServer() {
     standardHeaders: 'draft-7',
     legacyHeaders: false,
     message: { error: 'Too many requests. Please slow down and try again shortly.' },
+  });
+
+  // Stricter rate limit for customer checkout & TrxID match routes to curb spam/abuse
+  const paymentActionLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 12,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: {
+      error: 'too_many_requests',
+      message: 'Too many payment attempts. Please wait a minute and try again.',
+    },
   });
 
   const adminApiLimiter = rateLimit({
@@ -1416,10 +1829,410 @@ async function startServer() {
     }
   );
 
-  // Public instant check: matches a submitted TrxID against Firebase & server-buffered bKash/Nagad SMS receipts
+  // Authoritative Server-Side Order Creation (verifies software price, plan, coupon, and TrxID before saving permanently to Firestore)
+  app.post(
+    '/api/payments/create-order',
+    paymentActionLimiter,
+    express.json({ limit: '16kb' }),
+    async (req, res) => {
+      const softwareId = String(req.body?.softwareId || '').trim();
+      const requestedPlanId = String(req.body?.planId || '').trim().slice(0, 80);
+      const rawCouponCode = String(req.body?.couponCode || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9_-]/g, '');
+      const paymentMethodRaw = String(req.body?.paymentMethod || '').trim().toLowerCase();
+      const paymentMethod: 'bkash' | 'nagad' | null =
+        paymentMethodRaw === 'bkash' ? 'bkash' : paymentMethodRaw === 'nagad' ? 'nagad' : null;
+      const customerName = String(req.body?.customerName || '').trim().slice(0, 100);
+      const customerEmail = String(req.body?.customerEmail || '').trim().slice(0, 200);
+      const senderPhone = String(req.body?.senderPhone || '').trim().slice(0, 30);
+      const cleanTrx = String(req.body?.trxId || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9_-]/g, '')
+        .slice(0, 60);
+
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(softwareId)) {
+        return res.status(400).json({ error: 'invalid_software', message: 'Invalid software ID.' });
+      }
+      if (!paymentMethod) {
+        return res.status(400).json({
+          error: 'invalid_payment_method',
+          message: 'Please choose bKash or Nagad.',
+        });
+      }
+      if (customerName.length < 1 || customerEmail.length < 3 || !customerEmail.includes('@')) {
+        return res.status(400).json({
+          error: 'invalid_customer',
+          message: 'Please enter a valid Name and Email / Gmail address.',
+        });
+      }
+      if (senderPhone.length < 4 || normalizeBdPhone(senderPhone).length < 6) {
+        return res.status(400).json({
+          error: 'invalid_phone',
+          message: 'Please enter a valid sender bKash or Nagad phone number.',
+        });
+      }
+      if (cleanTrx.length < 4) {
+        return res.status(400).json({
+          error: 'invalid_trx',
+          message: 'Please enter a valid Transaction ID (TrxID).',
+        });
+      }
+
+      const token = await getFirebaseAdminAccessToken();
+      if (!token) {
+        return res.status(503).json({
+          error: 'server_checkout_unavailable',
+          message:
+            'Secure checkout server credentials (FIREBASE_SERVICE_ACCOUNT_JSON) are not configured on the server.',
+        });
+      }
+
+      const cfg = getFirebasePublicConfig();
+      if (!cfg.projectId) {
+        return res.status(503).json({
+          error: 'server_checkout_unavailable',
+          message: 'Firebase project configuration is missing.',
+        });
+      }
+
+      const sw = await fetchSoftwareDocFresh(softwareId);
+      if (!sw || sw.status !== 'active') {
+        return res.status(404).json({
+          error: 'software_not_found',
+          message: 'This software is unavailable or no longer active.',
+        });
+      }
+      if (sw.pricingMode === 'free') {
+        return res.status(400).json({
+          error: 'software_is_free',
+          message: 'This software is free to download and does not require payment.',
+        });
+      }
+
+      let planId = 'standard';
+      let planName = 'Standard License';
+      let durationDays = 365;
+      let originalAmount = sw.price;
+
+      if (sw.plans.length > 0) {
+        const matchedPlan = requestedPlanId
+          ? sw.plans.find((p) => p.id === requestedPlanId)
+          : sw.plans[0];
+        if (!matchedPlan) {
+          return res.status(400).json({
+            error: 'invalid_plan',
+            message: 'The selected package plan is no longer available. Please refresh the page.',
+          });
+        }
+        planId = matchedPlan.id;
+        planName = matchedPlan.name;
+        durationDays = matchedPlan.durationDays;
+        originalAmount = matchedPlan.price;
+      }
+
+      originalAmount = roundMoney2(originalAmount);
+      if (originalAmount <= 0) {
+        return res.status(400).json({
+          error: 'software_is_free',
+          message: 'This plan has no charge and does not require payment.',
+        });
+      }
+
+      let appliedCoupon: FirestoreCouponDoc | null = null;
+      let discountAmount = 0;
+      let finalAmount = originalAmount;
+
+      if (rawCouponCode) {
+        const couponDoc = await fetchCouponDocFresh(rawCouponCode);
+        const evalRes = evaluateCouponForSoftware(couponDoc, sw.id, originalAmount);
+        if (!evalRes.ok) {
+          return res.status(400).json({
+            error: evalRes.code,
+            message: evalRes.message,
+          });
+        }
+        appliedCoupon = couponDoc;
+        discountAmount = evalRes.discountAmount;
+        finalAmount = evalRes.finalAmount;
+
+        if (finalAmount <= 0) {
+          return res.status(400).json({
+            error: 'coupon_makes_free',
+            message: 'This coupon covers the full price. No payment transaction is required.',
+          });
+        }
+      }
+
+      const defaultGraceHours =
+        sw.gracePeriodHours !== undefined ? sw.gracePeriodHours : await fetchDefaultGraceHoursCached();
+
+      return withTrxLock(cleanTrx, async () => {
+        // Guard: ensure this TrxID was never already verified on any other order/license
+        const usedElsewhere = await isTrxIdAlreadyVerifiedElsewhere(cleanTrx);
+        if (usedElsewhere) {
+          return res.status(409).json({
+            error: 'trx_already_used',
+            message: 'This Transaction ID (TrxID) has already been used for another order.',
+          });
+        }
+
+        const state = loadSmsState();
+        const fsSmsMeta = await fetchSmsTransactionDocWithMeta(cleanTrx);
+        const smsReceipt = fsSmsMeta?.receipt || state.receipts[cleanTrx];
+        if (fsSmsMeta?.receipt) {
+          state.receipts[cleanTrx] = fsSmsMeta.receipt;
+        }
+
+        let effectiveStatus: 'verified' | 'provisional' = 'provisional';
+        let mismatchReason: string | undefined;
+        let canAtomicallyMarkSmsMatched = false;
+
+        if (smsReceipt) {
+          if (smsReceipt.status === 'matched' || smsReceipt.status === 'ignored') {
+            return res.status(409).json({
+              error: 'trx_already_used',
+              message: 'This Transaction ID (TrxID) has already been used or marked unavailable.',
+            });
+          }
+
+          const check = evaluateSmsMatch({
+            receipt: smsReceipt,
+            expectedProvider: paymentMethod,
+            expectedPhone: senderPhone,
+            expectedAmount: finalAmount,
+          });
+
+          if (check.ok) {
+            effectiveStatus = 'verified';
+            canAtomicallyMarkSmsMatched = Boolean(fsSmsMeta?.updateTime);
+          } else if (check.reason === 'already_used') {
+            return res.status(409).json({
+              error: 'trx_already_used',
+              message: 'This Transaction ID (TrxID) has already been used for another order.',
+            });
+          } else if (check.reason === 'insufficient_amount') {
+            const sym = sw.currency === 'BDT' ? '৳' : '$';
+            mismatchReason = `Received amount (${sym}${smsReceipt.amount}) is less than required (${sym}${finalAmount}).`;
+          } else if (check.reason === 'provider_mismatch') {
+            mismatchReason = `Payment method mismatch: SMS is from ${smsReceipt.provider.toUpperCase()}, but ${paymentMethod.toUpperCase()} was selected.`;
+          } else if (check.reason === 'phone_mismatch') {
+            mismatchReason = 'Sender phone number does not match the received payment SMS.';
+          }
+        }
+
+        const nowMs = Date.now();
+        const orderId = generateSecureOrderId(nowMs);
+        const licenseKey = generateSecureLicenseKey();
+        const graceUntilMs = Math.floor(nowMs + defaultGraceHours * 3600 * 1000);
+        const expiresAtMs = durationDays > 0 ? Math.floor(nowMs + durationDays * 86400 * 1000) : 0;
+
+        const docRoot = `projects/${cfg.projectId}/databases/${cfg.databaseId}/documents`;
+        const baseUrl = `https://firestore.googleapis.com/v1/${docRoot}`;
+
+        const orderFields: Record<string, FirestoreRestValue> = {
+          orderId: { stringValue: orderId },
+          softwareId: { stringValue: sw.id },
+          softwareName: { stringValue: sw.name },
+          planId: { stringValue: planId },
+          planName: { stringValue: planName },
+          durationDays: { integerValue: String(durationDays) },
+          currency: { stringValue: sw.currency },
+          amount: { doubleValue: finalAmount },
+          originalAmount: { doubleValue: originalAmount },
+          discountAmount: { doubleValue: discountAmount },
+          pricingSource: { stringValue: 'server' },
+          paymentMethod: { stringValue: paymentMethod },
+          customerName: { stringValue: customerName },
+          customerEmail: { stringValue: customerEmail },
+          senderPhone: { stringValue: senderPhone },
+          trxId: { stringValue: cleanTrx },
+          licenseKey: { stringValue: licenseKey },
+          status: { stringValue: effectiveStatus },
+          graceUntilMs: { integerValue: String(graceUntilMs) },
+          expiresAtMs: { integerValue: String(expiresAtMs) },
+        };
+        if (appliedCoupon) {
+          orderFields.couponCode = { stringValue: appliedCoupon.code };
+        }
+
+        const licenseFields: Record<string, FirestoreRestValue> = {
+          licenseKey: { stringValue: licenseKey },
+          orderId: { stringValue: orderId },
+          softwareId: { stringValue: sw.id },
+          softwareName: { stringValue: sw.name },
+          planId: { stringValue: planId },
+          planName: { stringValue: planName },
+          durationDays: { integerValue: String(durationDays) },
+          currency: { stringValue: sw.currency },
+          amount: { doubleValue: finalAmount },
+          originalAmount: { doubleValue: originalAmount },
+          discountAmount: { doubleValue: discountAmount },
+          pricingSource: { stringValue: 'server' },
+          paymentMethod: { stringValue: paymentMethod },
+          senderPhone: { stringValue: senderPhone },
+          trxId: { stringValue: cleanTrx },
+          status: { stringValue: effectiveStatus },
+          graceUntilMs: { integerValue: String(graceUntilMs) },
+          expiresAtMs: { integerValue: String(expiresAtMs) },
+          maxDevices: { integerValue: String(sw.maxDevices) },
+          boundDevices: { arrayValue: {} },
+        };
+        if (appliedCoupon) {
+          licenseFields.couponCode = { stringValue: appliedCoupon.code };
+        }
+
+        const writes: Array<Record<string, unknown>> = [
+          {
+            update: { name: `${docRoot}/orders/${orderId}`, fields: orderFields },
+            currentDocument: { exists: false },
+            updateTransforms: [
+              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+          },
+          {
+            update: { name: `${docRoot}/licenses/${licenseKey}`, fields: licenseFields },
+            currentDocument: { exists: false },
+            updateTransforms: [
+              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+          },
+        ];
+
+        if (sw.pricingMode === 'paid_download') {
+          const eventId = `evt_${nowMs}_${crypto.randomBytes(3).toString('hex')}`;
+          const eventFields: Record<string, FirestoreRestValue> = {
+            softwareId: { stringValue: sw.id },
+            softwareName: { stringValue: sw.name },
+            platform: { stringValue: sw.platform },
+            finalPrice: { doubleValue: finalAmount },
+          };
+          if (appliedCoupon) {
+            eventFields.couponCode = { stringValue: appliedCoupon.code };
+          }
+          writes.push(
+            {
+              transform: {
+                document: `${docRoot}/software/${sw.id}`,
+                fieldTransforms: [
+                  { fieldPath: 'downloadsCount', increment: { integerValue: '1' } },
+                  { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+                ],
+              },
+            },
+            {
+              update: { name: `${docRoot}/downloadEvents/${eventId}`, fields: eventFields },
+              currentDocument: { exists: false },
+              updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+            }
+          );
+        }
+
+        if (appliedCoupon && appliedCoupon.updateTime) {
+          writes.push({
+            update: {
+              name: `${docRoot}/coupons/${appliedCoupon.code}`,
+              fields: {
+                usedCount: { integerValue: String(appliedCoupon.usedCount + 1) },
+              },
+            },
+            updateMask: { fieldPaths: ['usedCount'] },
+            currentDocument: { updateTime: appliedCoupon.updateTime },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+        }
+
+        if (effectiveStatus === 'verified' && canAtomicallyMarkSmsMatched && fsSmsMeta?.updateTime) {
+          const safeSmsId = cleanTrx.replace(/[^a-zA-Z0-9_-]/g, '_');
+          writes.push({
+            update: {
+              name: `${docRoot}/smsTransactions/${safeSmsId}`,
+              fields: {
+                status: { stringValue: 'matched' },
+                matchedOrderId: { stringValue: orderId },
+                matchedLicenseKey: { stringValue: licenseKey },
+              },
+            },
+            updateMask: { fieldPaths: ['status', 'matchedOrderId', 'matchedLicenseKey'] },
+            currentDocument: { updateTime: fsSmsMeta.updateTime },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+        }
+
+        const commitResp = await fetch(`${baseUrl}:commit`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ writes }),
+          signal: AbortSignal.timeout(5000),
+        });
+
+        if (!commitResp.ok) {
+          const errText = await commitResp.text().catch(() => '');
+          if (commitResp.status === 409 || errText.includes('FAILED_PRECONDITION') || errText.includes('ABORTED')) {
+            return res.status(409).json({
+              error: 'concurrent_conflict',
+              message:
+                'This coupon or transaction was just updated by another request. Please try again.',
+            });
+          }
+          lastFirestoreSyncError = `Checkout commit failed (${commitResp.status}): ${errText.slice(0, 140)}`;
+          return res.status(502).json({
+            error: 'checkout_commit_failed',
+            message: 'Could not save your order right now. Please try again in a moment.',
+          });
+        }
+
+        // Update local memory cache only after permanent Firestore commit succeeded
+        if (effectiveStatus === 'verified' && smsReceipt) {
+          smsReceipt.status = 'matched';
+          smsReceipt.matchedOrderId = orderId;
+          smsReceipt.matchedLicenseKey = licenseKey;
+          if (!canAtomicallyMarkSmsMatched) {
+            const syncedMatch = await markSmsMatchedInFirestore(smsReceipt, orderId, licenseKey);
+            smsReceipt.syncedToFirestore = syncedMatch;
+          } else {
+            smsReceipt.syncedToFirestore = true;
+          }
+          state.receipts[cleanTrx] = smsReceipt;
+          state.verifiedKeys[licenseKey] = {
+            trxId: cleanTrx,
+            amount: smsReceipt.amount,
+            matchedAtMs: nowMs,
+          };
+          saveSmsState(state);
+        }
+
+        return res.status(201).json({
+          ok: true,
+          orderId,
+          licenseKey,
+          status: effectiveStatus,
+          mismatchReason,
+          planName,
+          originalAmount,
+          discountAmount,
+          amount: finalAmount,
+          couponCode: appliedCoupon?.code || undefined,
+          currency: sw.currency,
+          graceUntilMs,
+          expiresAtMs,
+        });
+      });
+    }
+  );
+
+  // Public check: matches a submitted TrxID against Firebase & server-buffered bKash/Nagad SMS receipts.
+  // Security: NEVER trusts client-supplied req.body.amount — always reads authoritative amount from Firestore.
   app.post(
     '/api/payments/match-trx',
-    publicApiLimiter,
+    paymentActionLimiter,
     express.json({ limit: '16kb' }),
     async (req, res) => {
       const trxId = String(req.body?.trxId || '')
@@ -1428,7 +2241,6 @@ async function startServer() {
         .replace(/[^A-Z0-9_-]/g, '');
       const licenseKey = String(req.body?.licenseKey || '').trim().toUpperCase();
       const orderId = String(req.body?.orderId || '').trim();
-      const expectedAmount = Number(req.body?.amount ?? 0);
       let expectedProvider = String(req.body?.paymentMethod || '').trim().toLowerCase();
       let expectedPhone = String(req.body?.senderPhone || '').trim();
 
@@ -1456,24 +2268,28 @@ async function startServer() {
           return res.json({ matched: false });
         }
 
-        // Fill missing provider/phone metadata from Firestore order/license if client omitted them
-        if ((!expectedProvider || !expectedPhone) && orderId) {
-          const orderMeta = await fetchOrderPaymentMeta(orderId);
-          if (orderMeta) {
-            if (!expectedProvider) expectedProvider = orderMeta.paymentMethod || '';
-            if (!expectedPhone) expectedPhone = orderMeta.senderPhone || '';
-          }
+        // ALWAYS fetch authoritative order/license metadata from Firestore (never trust client amount)
+        const orderMeta = orderId ? await fetchOrderPaymentMeta(orderId) : null;
+        const lic = licenseKey ? await fetchLicenseDoc(licenseKey) : null;
+
+        const authPricing = await resolveAuthoritativeOrderAmount({ orderMeta, lic });
+        if (!authPricing.found || authPricing.expectedAmount <= 0) {
+          return res.json({ matched: false, reason: 'order_not_found' });
         }
-        if ((!expectedProvider || !expectedPhone) && licenseKey) {
-          const lic = await fetchLicenseDoc(licenseKey);
-          if (lic) {
-            const isResub = lic.resubmittedTrxId === trxId;
-            if (!expectedProvider) {
-              expectedProvider = (isResub ? lic.resubmittedPaymentMethod : undefined) || lic.paymentMethod || '';
-            }
-            if (!expectedPhone) {
-              expectedPhone = (isResub ? lic.resubmittedPhone : undefined) || lic.senderPhone || '';
-            }
+        const expectedAmount = authPricing.expectedAmount;
+
+        if (orderMeta) {
+          if (!expectedProvider) expectedProvider = orderMeta.paymentMethod || '';
+          if (!expectedPhone) expectedPhone = orderMeta.senderPhone || '';
+        }
+        if (lic) {
+          const isResub = lic.resubmittedTrxId === trxId;
+          if (!expectedProvider) {
+            expectedProvider =
+              (isResub ? lic.resubmittedPaymentMethod : undefined) || lic.paymentMethod || '';
+          }
+          if (!expectedPhone) {
+            expectedPhone = (isResub ? lic.resubmittedPhone : undefined) || lic.senderPhone || '';
           }
         }
 
@@ -1482,8 +2298,8 @@ async function startServer() {
           expectedProvider,
           expectedPhone,
           expectedAmount,
-          targetOrderId: orderId,
-          targetLicenseKey: licenseKey,
+          targetOrderId: orderId || lic?.orderId,
+          targetLicenseKey: licenseKey || orderMeta?.licenseKey,
         });
 
         if (!check.ok) {
@@ -1498,11 +2314,15 @@ async function startServer() {
           });
         }
 
+        const resolvedOrderId = orderId || lic?.orderId || receipt.matchedOrderId || '';
+        const resolvedLicenseKey =
+          licenseKey || orderMeta?.licenseKey || receipt.matchedLicenseKey || '';
+
         receipt.status = 'matched';
-        if (orderId) receipt.matchedOrderId = orderId;
-        if (licenseKey) {
-          receipt.matchedLicenseKey = licenseKey;
-          state.verifiedKeys[licenseKey] = {
+        if (resolvedOrderId) receipt.matchedOrderId = resolvedOrderId;
+        if (resolvedLicenseKey) {
+          receipt.matchedLicenseKey = resolvedLicenseKey;
+          state.verifiedKeys[resolvedLicenseKey] = {
             trxId,
             amount: receipt.amount,
             matchedAtMs: Date.now(),
@@ -1511,21 +2331,22 @@ async function startServer() {
 
         const syncedMatch = await markSmsMatchedInFirestore(
           receipt,
-          orderId || receipt.matchedOrderId || '',
-          licenseKey || receipt.matchedLicenseKey || ''
+          resolvedOrderId,
+          resolvedLicenseKey
         );
         receipt.syncedToFirestore = syncedMatch;
         state.receipts[trxId] = receipt;
         saveSmsState(state);
 
-        if (licenseKey) {
-          await promoteLicenseViaServiceAccount(licenseKey, orderId);
+        if (resolvedLicenseKey) {
+          await promoteLicenseViaServiceAccount(resolvedLicenseKey, resolvedOrderId);
         }
 
         return res.json({
           matched: true,
           trxId,
           amount: receipt.amount,
+          expectedAmount,
           provider: receipt.provider,
         });
       });
@@ -1550,6 +2371,9 @@ async function startServer() {
     const deviceId = String(req.query.deviceId || req.body?.deviceId || '')
       .trim()
       .slice(0, 120);
+    const requestedSoftwareId = String(req.query.softwareId || req.body?.softwareId || '')
+      .trim()
+      .slice(0, 128);
 
     const origin = resolveRequestOrigin(req) || 'https://toolpotro.onrender.com';
 
@@ -1568,6 +2392,30 @@ async function startServer() {
         status: 'not_found',
         message: 'License key not found.',
       });
+    }
+
+    let licenseGroupId = '';
+    if (requestedSoftwareId && requestedSoftwareId !== lic.softwareId) {
+      const [sourceMeta, targetMeta] = await Promise.all([
+        fetchPublicSoftwareMeta(lic.softwareId),
+        fetchPublicSoftwareMeta(requestedSoftwareId),
+      ]);
+      const sameGroup =
+        Boolean(sourceMeta?.licenseGroupId) &&
+        sourceMeta?.licenseGroupId === targetMeta?.licenseGroupId;
+      if (!sameGroup) {
+        return res.json({
+          valid: false,
+          status: 'software_mismatch',
+          softwareId: lic.softwareId,
+          softwareName: lic.softwareName,
+          message: 'This license key does not cover the requested software package.',
+        });
+      }
+      licenseGroupId = sourceMeta?.licenseGroupId || '';
+    } else if (lic.softwareId) {
+      const sourceMeta = await fetchPublicSoftwareMeta(lic.softwareId);
+      licenseGroupId = sourceMeta?.licenseGroupId || '';
     }
 
     const fixUrl = `${origin}/license?key=${encodeURIComponent(rawKey)}`;
@@ -1634,19 +2482,25 @@ async function startServer() {
               ? lic.resubmittedPhone || lic.senderPhone
               : lic.senderPhone;
 
-            if ((!expectedProvider || !expectedPhone) && lic.orderId) {
+            let expectedAmount = lic.amount;
+            if ((!expectedProvider || !expectedPhone || lic.pricingSource !== 'server') && lic.orderId) {
               const orderMeta = await fetchOrderPaymentMeta(lic.orderId);
               if (orderMeta) {
                 if (!expectedProvider) expectedProvider = orderMeta.paymentMethod;
                 if (!expectedPhone) expectedPhone = orderMeta.senderPhone;
+                if (orderMeta.pricingSource === 'server' || (orderMeta.amount > 0 && expectedAmount <= 0)) {
+                  expectedAmount = orderMeta.amount;
+                }
               }
             }
+
+            if (expectedAmount <= 0) return;
 
             const check = evaluateSmsMatch({
               receipt: smsMatch,
               expectedProvider,
               expectedPhone,
-              expectedAmount: lic.amount,
+              expectedAmount,
               targetOrderId: lic.orderId,
               targetLicenseKey: rawKey,
             });
@@ -1722,6 +2576,7 @@ async function startServer() {
       status: effectiveStatus,
       softwareId: lic.softwareId,
       softwareName: lic.softwareName,
+      ...(licenseGroupId ? { licenseGroupId } : {}),
       planName: lic.planName,
       expiresAtMs: lic.expiresAtMs,
       graceUntilMs: lic.graceUntilMs,

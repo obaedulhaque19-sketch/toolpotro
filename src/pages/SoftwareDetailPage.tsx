@@ -36,10 +36,17 @@ import {
   Maximize2,
   Clock,
   Sparkles,
+  Image as ImageIcon,
+  FileText,
+  ListChecks,
+  Video,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { useApp } from '../context/AppContext';
 import { PaymentBrandLogo, SendMoneyInstruction } from '../components/PaymentBrandLogo';
+import { PlatformIcon } from '../components/PlatformIcon';
+import { LiteYouTubeEmbed } from '../components/LiteYouTubeEmbed';
+import { extractYouTubeVideoId, toSafeYouTubeEmbedUrl } from '../utils/youtube';
 import type {
   CouponCode,
   PaymentDisplaySettings,
@@ -103,20 +110,33 @@ export function SoftwareDetailPage() {
     status: 'verified' | 'provisional';
     mismatchReason?: string;
     planName: string;
+    originalAmount?: number;
+    discountAmount?: number;
     amount: number;
+    couponCode?: string;
     currency: 'BDT' | 'USD';
     graceUntilMs: number;
   } | null>(null);
 
-  // Screenshots Lightbox State
+  // Screenshots Lightbox & Linked Versions State
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const galleryRef = useRef<HTMLDivElement>(null);
+  const [linkedSoftwareItems, setLinkedSoftwareItems] = useState<SoftwareItem[]>([]);
+  const [showLicenseUnlockBox, setShowLicenseUnlockBox] = useState(false);
+  const [unlockKeyInput, setUnlockKeyInput] = useState('');
+  const [unlockChecking, setUnlockChecking] = useState(false);
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [unlockedByKey, setUnlockedByKey] = useState(false);
 
   useEffect(() => {
     if (!id) return;
     setLoading(true);
     setIconError(false);
     setLightboxIndex(null);
+    setUnlockedByKey(false);
+    setShowLicenseUnlockBox(false);
+    setUnlockKeyInput('');
+    setUnlockError(null);
     const path = `software/${id}`;
     const unsubscribe = onSnapshot(
       doc(db, 'software', id),
@@ -181,6 +201,35 @@ export function SoftwareDetailPage() {
     return () => unsubscribe();
   }, [id]);
 
+  // Fetch linked platform editions of the same software (e.g. PC / Android / Chrome)
+  useEffect(() => {
+    const linkedIds = item?.linkedSoftwareIds?.filter((lid) => lid && lid !== item.id).slice(0, 10) || [];
+    if (linkedIds.length === 0) {
+      setLinkedSoftwareItems([]);
+      return;
+    }
+
+    let cancelled = false;
+    Promise.all(
+      linkedIds.map((lid) =>
+        getDoc(doc(db, 'software', lid))
+          .then((snap) =>
+            snap.exists() ? ({ id: snap.id, ...(snap.data() as Omit<SoftwareItem, 'id'>) } as SoftwareItem) : null
+          )
+          .catch(() => null)
+      )
+    ).then((results) => {
+      if (cancelled) return;
+      setLinkedSoftwareItems(
+        results.filter((entry): entry is SoftwareItem => Boolean(entry && entry.status === 'active'))
+      );
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [item?.id, item?.linkedSoftwareIds]);
+
   // Fetch admin payment display settings (bKash / Nagad personal numbers)
   useEffect(() => {
     const unsub = onSnapshot(
@@ -235,6 +284,29 @@ export function SoftwareDetailPage() {
     }
     return item.thumbnailUrl ? [item.thumbnailUrl] : [];
   }, [item]);
+
+  const validGuideVideos = useMemo(() => {
+    if (!item?.guideVideos || item.guideVideos.length === 0) return [];
+    return item.guideVideos
+      .map((vid) => {
+        const videoId = extractYouTubeVideoId(vid.embedInput);
+        const embedUrl = toSafeYouTubeEmbedUrl(vid.embedInput);
+        if (!videoId || !embedUrl || !vid.title.trim()) return null;
+        return {
+          ...vid,
+          videoId,
+          embedUrl,
+        };
+      })
+      .filter((vid): vid is NonNullable<typeof vid> => vid !== null);
+  }, [item?.guideVideos]);
+
+  const scrollToSection = (sectionId: string) => {
+    const el = document.getElementById(sectionId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
   // Keyboard navigation inside lightbox
   useEffect(() => {
@@ -307,33 +379,48 @@ export function SoftwareDetailPage() {
   const handleApplyCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!item) return;
-    const code = couponInput.trim().toUpperCase();
-    if (!code) return;
+    const code = couponInput.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (!code || code.length < 2) {
+      setCouponError(t.details.couponInvalid);
+      return;
+    }
 
     setCheckingCoupon(true);
     setCouponError(null);
 
     try {
-      const q = query(
-        collection(db, 'coupons'),
-        where('code', '==', code),
-        where('active', '==', true)
-      );
-      const snap = await getDocs(q);
-      if (snap.empty) {
+      // Single-document read instead of collection query to minimize Firestore reads
+      const couponSnap = await getDoc(doc(db, 'coupons', code));
+      if (!couponSnap.exists()) {
         setCouponError(t.details.couponInvalid);
         setCheckingCoupon(false);
         return;
       }
 
-      const couponDoc = snap.docs[0];
       const coupon: CouponCode = {
-        id: couponDoc.id,
-        ...(couponDoc.data() as Omit<CouponCode, 'id'>),
+        id: couponSnap.id,
+        ...(couponSnap.data() as Omit<CouponCode, 'id'>),
       };
 
-      const today = new Date().toISOString().slice(0, 10);
-      if (coupon.expiryDate && coupon.expiryDate < today) {
+      if (!coupon.active) {
+        setCouponError(t.details.couponInvalid);
+        setCheckingCoupon(false);
+        return;
+      }
+
+      const todayDhaka = (() => {
+        try {
+          return new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Dhaka',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+          }).format(new Date());
+        } catch {
+          return new Date().toISOString().slice(0, 10);
+        }
+      })();
+      if (coupon.expiryDate && coupon.expiryDate < todayDhaka) {
         setCouponError(t.details.couponExpired);
         setCheckingCoupon(false);
         return;
@@ -354,7 +441,7 @@ export function SoftwareDetailPage() {
       setAppliedCoupon(coupon);
       setCouponError(null);
     } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'coupons');
+      handleFirestoreError(err, OperationType.GET, `coupons/${code}`);
     } finally {
       setCheckingCoupon(false);
     }
@@ -416,6 +503,68 @@ export function SoftwareDetailPage() {
     setShowCheckoutModal(true);
   };
 
+  const handleUnlockWithLicenseKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!item || unlockChecking) return;
+    const cleanKey = unlockKeyInput.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+    if (!/^[A-Z0-9-]{8,64}$/.test(cleanKey)) {
+      setUnlockError(t.details.unlockInvalid);
+      return;
+    }
+
+    setUnlockChecking(true);
+    setUnlockError(null);
+    try {
+      const licSnap = await getDoc(doc(db, 'licenses', cleanKey));
+      if (!licSnap.exists()) {
+        setUnlockError(t.details.unlockInvalid);
+        return;
+      }
+
+      const licData = licSnap.data() as {
+        softwareId?: string;
+        status?: string;
+        graceUntilMs?: number;
+        expiresAtMs?: number;
+      };
+      const now = Date.now();
+      const statusOk =
+        licData.status === 'verified' ||
+        (licData.status === 'provisional' &&
+          (!licData.graceUntilMs || now <= licData.graceUntilMs));
+      const notExpired = !licData.expiresAtMs || now <= licData.expiresAtMs;
+
+      if (!statusOk || !notExpired) {
+        setUnlockError(t.details.unlockInvalid);
+        return;
+      }
+
+      let coversCurrentSoftware = licData.softwareId === item.id;
+      if (!coversCurrentSoftware && item.licenseGroupId && licData.softwareId) {
+        const sourceSnap = await getDoc(doc(db, 'software', licData.softwareId)).catch(() => null);
+        if (sourceSnap?.exists()) {
+          const sourceGroup = (sourceSnap.data() as { licenseGroupId?: string })?.licenseGroupId;
+          if (sourceGroup && sourceGroup === item.licenseGroupId) {
+            coversCurrentSoftware = true;
+          }
+        }
+      }
+
+      if (!coversCurrentSoftware) {
+        setUnlockError(t.details.unlockInvalid);
+        return;
+      }
+
+      setUnlockedByKey(true);
+      setShowLicenseUnlockBox(false);
+      await handleDirectDownload();
+    } catch {
+      setUnlockError(t.details.unlockInvalid);
+    } finally {
+      setUnlockChecking(false);
+    }
+  };
+
   const handleCheckoutSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!item || checkoutSubmitting) return;
@@ -442,147 +591,71 @@ export function SoftwareDetailPage() {
     setCheckoutError(null);
 
     const nowMs = Date.now();
-    const orderId = `ord_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
-    const licenseKey = generateLicenseKeyCode();
-    const graceHours =
-      typeof item.gracePeriodHours === 'number' && item.gracePeriodHours >= 0
-        ? item.gracePeriodHours
-        : paymentSettings.defaultGraceHours || 2;
-    const graceUntilMs = Math.floor(nowMs + graceHours * 3600 * 1000);
-    const durationDays = selectedPlan ? Math.max(0, Math.floor(selectedPlan.durationDays)) : 365;
-    const expiresAtMs = durationDays > 0 ? Math.floor(nowMs + durationDays * 86400 * 1000) : 0;
-    const maxDevices = Math.max(1, Math.min(50, Math.floor(item.maxDevices || 1)));
-    const planName = selectedPlan?.name || 'Standard License';
-    const planId = selectedPlan?.id || 'standard';
-
     try {
-      const batch = writeBatch(db);
-
-      batch.set(doc(db, 'orders', orderId), {
-        orderId,
-        softwareId: item.id,
-        softwareName: item.name,
-        planId,
-        planName,
-        durationDays,
-        currency: currencyCode,
-        amount: finalPrice,
-        ...(appliedCoupon ? { couponCode: appliedCoupon.code } : {}),
-        paymentMethod,
-        customerName: cleanName.slice(0, 100),
-        customerEmail: cleanEmail.slice(0, 200),
-        senderPhone: cleanPhone.slice(0, 30),
-        trxId: cleanTrx.slice(0, 60),
-        licenseKey,
-        status: 'provisional',
-        graceUntilMs,
-        expiresAtMs,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      batch.set(doc(db, 'licenses', licenseKey), {
-        licenseKey,
-        orderId,
-        softwareId: item.id,
-        softwareName: item.name,
-        planId,
-        planName,
-        durationDays,
-        currency: currencyCode,
-        amount: finalPrice,
-        paymentMethod,
-        senderPhone: cleanPhone.slice(0, 30),
-        trxId: cleanTrx.slice(0, 60),
-        status: 'provisional',
-        graceUntilMs,
-        expiresAtMs,
-        maxDevices,
-        boundDevices: [],
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      if (pricingMode === 'paid_download') {
-        const eventId = `evt_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
-        batch.update(doc(db, 'software', item.id), {
-          downloadsCount: increment(1),
-          updatedAt: serverTimestamp(),
-        });
-        batch.set(doc(db, 'downloadEvents', eventId), {
+      // Authoritative server-side order creation: server independently fetches software price,
+      // validates plan & coupon, checks anti-reuse TrxID, matches any arrived SMS, and writes
+      // order/license atomically to Firestore. Client never sends amount/duration/maxDevices.
+      const resp = await fetch('/api/payments/create-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
           softwareId: item.id,
-          softwareName: item.name,
-          platform: item.platform,
-          ...(appliedCoupon ? { couponCode: appliedCoupon.code } : {}),
-          finalPrice,
-          createdAt: serverTimestamp(),
-        });
-      }
+          planId: selectedPlan?.id || undefined,
+          couponCode: appliedCoupon?.code || undefined,
+          paymentMethod,
+          customerName: cleanName,
+          customerEmail: cleanEmail,
+          senderPhone: cleanPhone,
+          trxId: cleanTrx,
+        }),
+      });
 
-      if (appliedCoupon) {
-        batch.update(doc(db, 'coupons', appliedCoupon.id), {
-          usedCount: increment(1),
-          updatedAt: serverTimestamp(),
-        });
-      }
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+        orderId?: string;
+        licenseKey?: string;
+        status?: 'verified' | 'provisional';
+        mismatchReason?: string;
+        planName?: string;
+        originalAmount?: number;
+        discountAmount?: number;
+        amount?: number;
+        couponCode?: string;
+        currency?: 'BDT' | 'USD';
+        graceUntilMs?: number;
+      };
 
-      await batch.commit();
-
-      // Check instant SMS match against Firebase & server PaySync inbox (strict 4-field + anti-reuse check)
-      let effectiveStatus: 'verified' | 'provisional' = 'provisional';
-      let mismatchReason: string | undefined;
-      try {
-        const matchResp = await fetch('/api/payments/match-trx', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            trxId: cleanTrx,
-            licenseKey,
-            orderId,
-            amount: finalPrice,
-            paymentMethod,
-            senderPhone: cleanPhone,
-          }),
-        });
-        if (matchResp.ok) {
-          const matchData = (await matchResp.json()) as {
-            matched?: boolean;
-            reason?: string;
-            paidAmount?: number;
-            expectedAmount?: number;
-            receivedProvider?: string;
-            expectedProvider?: string;
-          };
-          if (matchData.matched) {
-            effectiveStatus = 'verified';
-          } else if (matchData.reason) {
-            if (matchData.reason === 'already_used') {
-              mismatchReason = 'This Transaction ID (TrxID) has already been used for another order.';
-            } else if (matchData.reason === 'insufficient_amount') {
-              mismatchReason = `Received amount (${currencySymbol}${matchData.paidAmount ?? '?'}) is less than required (${currencySymbol}${matchData.expectedAmount ?? finalPrice}).`;
-            } else if (matchData.reason === 'provider_mismatch') {
-              mismatchReason = `Payment method mismatch: SMS is from ${(matchData.receivedProvider || '').toUpperCase()}, but ${(matchData.expectedProvider || paymentMethod).toUpperCase()} was selected.`;
-            } else if (matchData.reason === 'phone_mismatch') {
-              mismatchReason = 'Sender phone number does not match the received payment SMS.';
-            }
-          }
+      if (!resp.ok || !data.ok || !data.orderId || !data.licenseKey) {
+        if (
+          data.error === 'coupon_invalid' ||
+          data.error === 'coupon_expired' ||
+          data.error === 'coupon_limit_reached' ||
+          data.error === 'coupon_not_applicable'
+        ) {
+          setAppliedCoupon(null);
+          setCouponError(data.message || t.details.couponInvalid);
         }
-      } catch {
-        // Ignore network failure; provisional grace access remains active
+        setCheckoutError(data.message || 'Checkout failed. Please try again.');
+        return;
       }
 
       setOrderResult({
-        orderId,
-        licenseKey,
-        status: effectiveStatus,
-        mismatchReason,
-        planName,
-        amount: finalPrice,
-        currency: currencyCode,
-        graceUntilMs,
+        orderId: data.orderId,
+        licenseKey: data.licenseKey,
+        status: data.status === 'verified' ? 'verified' : 'provisional',
+        mismatchReason: data.mismatchReason,
+        planName: data.planName || selectedPlan?.name || 'Standard License',
+        originalAmount: data.originalAmount,
+        discountAmount: data.discountAmount,
+        amount: typeof data.amount === 'number' ? data.amount : finalPrice,
+        couponCode: data.couponCode,
+        currency: data.currency === 'USD' ? 'USD' : currencyCode,
+        graceUntilMs: data.graceUntilMs || nowMs,
       });
 
-      if (pricingMode === 'paid_download' && !mismatchReason) {
+      if (pricingMode === 'paid_download' && !data.mismatchReason) {
         triggerFileDownload();
         setDownloadSuccess(true);
       }
@@ -674,6 +747,9 @@ export function SoftwareDetailPage() {
               <img
                 src={item.thumbnailUrl}
                 alt={item.name}
+                loading="eager"
+                fetchPriority="high"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 onError={() => setIconError(true)}
                 className="w-full h-full object-cover"
@@ -709,6 +785,36 @@ export function SoftwareDetailPage() {
               {item.tagline}
             </p>
 
+            {/* Other Platform Versions Switcher */}
+            {linkedSoftwareItems.length > 0 && (
+              <div className="flex flex-wrap items-center justify-center md:justify-start gap-2 pt-0.5">
+                <span className="text-xs font-medium text-[#2c595d] dark:text-teal-200/75">
+                  {t.details.alsoAvailableOn}
+                </span>
+                {linkedSoftwareItems.map((rel) => (
+                  <Link
+                    key={rel.id}
+                    to={`/software/${rel.id}`}
+                    title={`${rel.name} (${rel.platform} · ${rel.fileType})`}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-teal-900/15 dark:border-teal-500/25 bg-white/85 hover:bg-white dark:bg-[#0b2329] dark:hover:bg-[#11333c] text-[#062326] dark:text-teal-100 text-xs font-semibold transition-all hover:-translate-y-0.5 shadow-2xs"
+                  >
+                    <PlatformIcon
+                      platform={rel.platform}
+                      className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8] shrink-0"
+                    />
+                    <span>{rel.platform}</span>
+                    <span className="font-mono text-[10px] opacity-65">{rel.fileType}</span>
+                  </Link>
+                ))}
+                {item.licenseGroupId && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0d9488] dark:text-[#2ee6b8] bg-teal-500/10 dark:bg-[#10d9a0]/10 px-2.5 py-1 rounded-lg">
+                    <KeyRound className="w-3 h-3 shrink-0" />
+                    <span>{t.details.sharedLicenseNote}</span>
+                  </span>
+                )}
+              </div>
+            )}
+
             {/* Primary CTA Row */}
             <div className="flex flex-wrap items-center justify-center md:justify-start gap-3 pt-1">
               {pricingMode === 'free' && (
@@ -727,17 +833,41 @@ export function SoftwareDetailPage() {
                 </button>
               )}
 
-              {pricingMode === 'paid_download' && finalPrice > 0 && (
+              {pricingMode === 'paid_download' && finalPrice > 0 && unlockedByKey && (
                 <button
                   type="button"
-                  onClick={() => openCheckoutModal()}
-                  className="h-11 px-7 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer min-w-[210px]"
+                  onClick={handleDirectDownload}
+                  disabled={downloading}
+                  className="h-11 px-7 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer min-w-[200px]"
                 >
-                  <CreditCard className="w-4 h-4" />
-                  <span>
-                    {t.details.buyAndDownload} ({currencySymbol}{finalPrice})
-                  </span>
+                  <Download className="w-4 h-4" />
+                  <span>{downloading ? t.details.downloading : t.details.directDownload}</span>
                 </button>
+              )}
+
+              {pricingMode === 'paid_download' && finalPrice > 0 && !unlockedByKey && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openCheckoutModal()}
+                    className="h-11 px-7 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer min-w-[210px]"
+                  >
+                    <CreditCard className="w-4 h-4" />
+                    <span>
+                      {t.details.buyAndDownload} ({currencySymbol}{finalPrice})
+                    </span>
+                  </button>
+                  {item.licenseGroupId && (
+                    <button
+                      type="button"
+                      onClick={() => setShowLicenseUnlockBox((prev) => !prev)}
+                      className="h-11 px-4 rounded-xl border border-teal-800/25 dark:border-[#10d9a0]/35 bg-[#e6f5f1] hover:bg-[#d5ede7] dark:bg-[#0b2a30] dark:hover:bg-[#103840] text-[#073337] dark:text-[#2ee6b8] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>{t.details.unlockWithLicenseBtn}</span>
+                    </button>
+                  )}
+                </>
               )}
 
               {pricingMode === 'paid_download' && finalPrice <= 0 && (
@@ -862,6 +992,40 @@ export function SoftwareDetailPage() {
               </div>
             )}
 
+            {/* Collapsible Shared-License Unlock Input */}
+            {(showLicenseUnlockBox || unlockedByKey) && pricingMode === 'paid_download' && (
+              <div className="max-w-md mx-auto md:mx-0 pt-2">
+                {unlockedByKey ? (
+                  <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-600/30 text-xs font-semibold text-emerald-900 dark:text-emerald-300">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{t.details.unlockSuccess}</span>
+                  </div>
+                ) : (
+                  <form onSubmit={handleUnlockWithLicenseKey} className="flex gap-2">
+                    <input
+                      type="text"
+                      value={unlockKeyInput}
+                      onChange={(e) => setUnlockKeyInput(e.target.value.toUpperCase())}
+                      placeholder={t.details.unlockKeyPlaceholder}
+                      className="flex-1 h-10 px-3 rounded-xl border border-teal-900/20 dark:border-teal-500/25 bg-white/90 dark:bg-[#07181c] font-mono text-xs text-[#062326] dark:text-white placeholder:text-[#4e777b] dark:placeholder:text-teal-200/45 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    />
+                    <button
+                      type="submit"
+                      disabled={unlockChecking || !unlockKeyInput.trim()}
+                      className="h-10 px-4 rounded-xl border border-teal-900/20 dark:border-teal-500/25 bg-[#07262a] text-[#2ee6b8] dark:bg-[#10d9a0] dark:text-slate-950 text-xs font-semibold hover:opacity-90 disabled:opacity-50 transition-colors shrink-0 cursor-pointer"
+                    >
+                      {t.details.unlockVerifyBtn}
+                    </button>
+                  </form>
+                )}
+                {unlockError && (
+                  <p className="text-xs text-red-700 dark:text-red-400 mt-1.5 text-left">
+                    {unlockError}
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-center md:justify-start gap-x-4 gap-y-1 text-xs text-[#2c595d] dark:text-teal-200/70">
               <span className="inline-flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8] shrink-0" />
@@ -880,6 +1044,94 @@ export function SoftwareDetailPage() {
           </div>
         </div>
       </section>
+
+      {/* Quick-Jump Section Navigation & License/Checkout Bar */}
+      <nav
+        aria-label="Software sections quick navigation"
+        className="rounded-2xl border border-teal-900/15 dark:border-teal-500/20 bg-[#f2faf8]/92 dark:bg-[#081a1f]/92 backdrop-blur-xs p-2.5 sm:p-3 shadow-xs"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          {galleryImages.length > 0 && (
+            <button
+              type="button"
+              onClick={() => scrollToSection('section-screenshots')}
+              className="h-9 px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/80 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8]" />
+              <span>{t.details.quickNavScreenshots}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => scrollToSection('section-description')}
+            className="h-9 px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/80 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8]" />
+            <span>{t.details.quickNavDescription}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => scrollToSection('section-install-guide')}
+            className="h-9 px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/80 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <ListChecks className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8]" />
+            <span>{t.details.quickNavInstallGuide}</span>
+          </button>
+
+          {validGuideVideos.length > 0 && (
+            <button
+              type="button"
+              onClick={() => scrollToSection('section-video-guides')}
+              className="h-9 px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/80 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Video className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8]" />
+              <span>{t.details.quickNavVideoGuide}</span>
+              <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-teal-500/15 text-[#0d9488] dark:bg-[#10d9a0]/20 dark:text-[#2ee6b8] tabular-nums">
+                {validGuideVideos.length}
+              </span>
+            </button>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+            {pricingMode !== 'free' && finalPrice > 0 ? (
+              <button
+                type="button"
+                onClick={() => openCheckoutModal()}
+                className="h-9 px-4 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <CreditCard className="w-3.5 h-3.5" />
+                <span>
+                  {t.details.quickNavCheckout} ({currencySymbol}{finalPrice})
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleDirectDownload}
+                disabled={downloading}
+                className="h-9 px-4 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>
+                  {t.details.quickNavDownload} ({t.catalog.freeLabel})
+                </span>
+              </button>
+            )}
+
+            {(pricingMode !== 'free' || item.generateLicenseKey) && (
+              <Link
+                to="/license"
+                className="h-9 px-3.5 rounded-xl border border-teal-800/25 dark:border-[#10d9a0]/35 bg-[#e6f5f1] hover:bg-[#d5ede7] dark:bg-[#0b2a30] dark:hover:bg-[#103840] text-[#073337] dark:text-[#2ee6b8] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>{t.details.checkLicenseStatus}</span>
+              </Link>
+            )}
+          </div>
+        </div>
+      </nav>
 
       {/* Dynamic Subscription Packages Strip */}
       {pricingMode !== 'free' && item.plans && item.plans.length > 0 && (
@@ -975,10 +1227,13 @@ export function SoftwareDetailPage() {
         <div className="lg:col-span-8 space-y-6">
           {/* Screenshots Carousel Card */}
           {galleryImages.length > 0 && (
-            <section className="rounded-2xl border border-teal-900/15 dark:border-teal-500/20 bg-[#f2faf8]/92 dark:bg-[#081a1f]/92 backdrop-blur-xs p-5 sm:p-6 space-y-4">
+            <section
+              id="section-screenshots"
+              className="scroll-mt-24 rounded-2xl border border-teal-900/15 dark:border-teal-500/20 bg-[#f2faf8]/92 dark:bg-[#081a1f]/92 backdrop-blur-xs p-5 sm:p-6 space-y-4"
+            >
               <div className="flex items-center justify-between">
                 <h2 className="font-display text-base sm:text-lg font-bold text-[#062326] dark:text-white">
-                  Screenshots
+                  {t.details.screenshotsTitle}
                 </h2>
                 {galleryImages.length > 1 && (
                   <div className="flex items-center gap-1.5">
@@ -1016,6 +1271,8 @@ export function SoftwareDetailPage() {
                     <img
                       src={src}
                       alt={`${item.name} screenshot ${idx + 1}`}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                     />
@@ -1029,10 +1286,13 @@ export function SoftwareDetailPage() {
           )}
 
           {/* Description & Technical Specs */}
-          <section className="rounded-2xl border border-teal-900/15 dark:border-teal-500/20 bg-[#f2faf8]/92 dark:bg-[#081a1f]/92 backdrop-blur-xs p-5 sm:p-6 space-y-6">
+          <section
+            id="section-description"
+            className="scroll-mt-24 rounded-2xl border border-teal-900/15 dark:border-teal-500/20 bg-[#f2faf8]/92 dark:bg-[#081a1f]/92 backdrop-blur-xs p-5 sm:p-6 space-y-6"
+          >
             <div className="space-y-3">
               <h2 className="font-display text-base sm:text-lg font-bold text-[#062326] dark:text-white">
-                Description
+                {t.details.descriptionTitle}
               </h2>
               <p className="text-sm sm:text-[15px] text-[#1e4347] dark:text-slate-300 leading-relaxed whitespace-pre-line">
                 {item.description}
@@ -1083,7 +1343,10 @@ export function SoftwareDetailPage() {
           </section>
 
           {/* Installation Guide */}
-          <section className="rounded-2xl border border-teal-900/15 dark:border-teal-500/20 bg-[#f2faf8]/92 dark:bg-[#081a1f]/92 backdrop-blur-xs p-5 sm:p-6 space-y-4">
+          <section
+            id="section-install-guide"
+            className="scroll-mt-24 rounded-2xl border border-teal-900/15 dark:border-teal-500/20 bg-[#f2faf8]/92 dark:bg-[#081a1f]/92 backdrop-blur-xs p-5 sm:p-6 space-y-4"
+          >
             <h2 className="font-display text-base sm:text-lg font-bold text-[#062326] dark:text-white">
               {t.details.installGuideTitle}
             </h2>
@@ -1101,6 +1364,60 @@ export function SoftwareDetailPage() {
               ))}
             </ol>
           </section>
+
+          {/* Sequential Software Video Guides */}
+          {validGuideVideos.length > 0 && (
+            <section
+              id="section-video-guides"
+              className="scroll-mt-24 rounded-2xl border border-teal-900/15 dark:border-teal-500/20 bg-[#f2faf8]/92 dark:bg-[#081a1f]/92 backdrop-blur-xs p-5 sm:p-6 space-y-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-base sm:text-lg font-bold text-[#062326] dark:text-white flex items-center gap-2">
+                    <Video className="w-5 h-5 text-[#0d9488] dark:text-[#2ee6b8]" />
+                    {t.details.videoGuidesTitle}
+                  </h2>
+                  <p className="text-xs text-[#2c595d] dark:text-teal-200/70 mt-0.5">
+                    {t.details.videoGuidesSubtitle}
+                  </p>
+                </div>
+                <span className="font-mono text-xs font-semibold px-2.5 py-1 rounded-lg bg-[#d6ede7] dark:bg-[#0f2c33] text-[#062326] dark:text-[#2ee6b8] tabular-nums">
+                  {validGuideVideos.length} {t.details.videoStepPrefix}
+                </span>
+              </div>
+
+              <div className="space-y-6">
+                {validGuideVideos.map((vid, idx) => (
+                  <article
+                    key={vid.id || `${vid.embedUrl}-${idx}`}
+                    className="rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/75 dark:bg-[#061519]/80 p-4 sm:p-5 space-y-3"
+                  >
+                    <div className="flex items-start gap-3">
+                      <span className="font-mono text-xs font-bold w-7 h-7 rounded-lg bg-[#0d9488] text-white dark:bg-[#10d9a0] dark:text-slate-950 flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
+                        {idx + 1}
+                      </span>
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <h3 className="font-display text-sm sm:text-base font-bold text-[#062326] dark:text-white leading-snug">
+                          {t.details.videoStepPrefix} {idx + 1}: {vid.title}
+                        </h3>
+                        {vid.description && (
+                          <p className="text-xs text-[#2c595d] dark:text-teal-200/75 leading-relaxed">
+                            {vid.description}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <LiteYouTubeEmbed
+                      videoId={vid.videoId}
+                      embedUrl={vid.embedUrl}
+                      title={vid.title}
+                    />
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
 
         {/* Right Sidebar: Discover More */}
@@ -1134,6 +1451,8 @@ export function SoftwareDetailPage() {
                       <img
                         src={rel.thumbnailUrl}
                         alt={rel.name}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                       />
@@ -1246,7 +1565,12 @@ export function SoftwareDetailPage() {
                     </button>
                   </div>
                   <p className="text-[11px] font-mono text-[#2c595d] dark:text-teal-200/60">
-                    Order ID: {orderResult.orderId}
+                    Order ID: {orderResult.orderId} ·{' '}
+                    {orderResult.currency === 'BDT' ? '৳' : '$'}
+                    {orderResult.amount}
+                    {orderResult.discountAmount && orderResult.discountAmount > 0 && orderResult.originalAmount
+                      ? ` (${orderResult.currency === 'BDT' ? '৳' : '$'}${orderResult.originalAmount} − ${orderResult.currency === 'BDT' ? '৳' : '$'}${orderResult.discountAmount}${orderResult.couponCode ? ` · ${orderResult.couponCode}` : ''})`
+                      : ''}
                   </p>
                 </div>
 

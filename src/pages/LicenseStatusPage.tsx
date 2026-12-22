@@ -194,7 +194,6 @@ export function LicenseStatusPage() {
           trxId: cleanTrx,
           licenseKey: licenseDoc.licenseKey,
           orderId: licenseDoc.orderId,
-          amount: licenseDoc.amount,
           paymentMethod: resubmitMethod,
           senderPhone: cleanPhone,
         }),

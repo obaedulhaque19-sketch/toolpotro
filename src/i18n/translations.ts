@@ -98,6 +98,24 @@ export interface Translations {
     licenseKeyLabel: string;
     graceNote: string;
     checkLicenseStatus: string;
+    quickNavScreenshots: string;
+    quickNavDescription: string;
+    quickNavInstallGuide: string;
+    quickNavVideoGuide: string;
+    quickNavCheckout: string;
+    quickNavDownload: string;
+    videoGuidesTitle: string;
+    videoGuidesSubtitle: string;
+    videoStepPrefix: string;
+    descriptionTitle: string;
+    screenshotsTitle: string;
+    alsoAvailableOn: string;
+    sharedLicenseNote: string;
+    unlockWithLicenseBtn: string;
+    unlockKeyPlaceholder: string;
+    unlockVerifyBtn: string;
+    unlockSuccess: string;
+    unlockInvalid: string;
   };
   licensePage: {
     title: string;
@@ -315,6 +333,24 @@ export const translations: Record<Language, Translations> = {
       licenseKeyLabel: 'Your License Key',
       graceNote: 'Your access is active immediately. Automated SMS verification runs in the background.',
       checkLicenseStatus: 'Check License Status',
+      quickNavScreenshots: 'Screenshots',
+      quickNavDescription: 'Description',
+      quickNavInstallGuide: 'Install Guide',
+      quickNavVideoGuide: 'Video Guide',
+      quickNavCheckout: 'Buy & Checkout',
+      quickNavDownload: 'Download',
+      videoGuidesTitle: 'Software Video Guides',
+      videoGuidesSubtitle: 'Step-by-step video tutorials for setup and usage',
+      videoStepPrefix: 'Video',
+      descriptionTitle: 'Description',
+      screenshotsTitle: 'Screenshots',
+      alsoAvailableOn: 'Also available on:',
+      sharedLicenseNote: '1 License Key works across linked versions',
+      unlockWithLicenseBtn: 'Already have a License Key?',
+      unlockKeyPlaceholder: 'Enter License Key (TP-XXXX-XXXX-XXXX)',
+      unlockVerifyBtn: 'Unlock Download',
+      unlockSuccess: 'License verified! Your download is unlocked.',
+      unlockInvalid: 'License key is invalid, expired, or does not cover this software.',
     },
     licensePage: {
       title: 'License Key Verification & Unlock',
@@ -564,6 +600,24 @@ export const translations: Record<Language, Translations> = {
       licenseKeyLabel: 'আপনার লাইসেন্স কী (License Key)',
       graceNote: 'আপনার ডাউনলোড/লাইসেন্স এখনই ব্যবহার করা যাবে। ব্যাকগ্রাউন্ডে SMS ভেরিফিকেশন সম্পন্ন হবে।',
       checkLicenseStatus: 'লাইসেন্স স্ট্যাটাস দেখুন',
+      quickNavScreenshots: 'স্ক্রিনশট',
+      quickNavDescription: 'বিবরণ',
+      quickNavInstallGuide: 'ইনস্টল গাইড',
+      quickNavVideoGuide: 'ভিডিও গাইড',
+      quickNavCheckout: 'লাইসেন্স / চেকআউট',
+      quickNavDownload: 'ডাউনলোড',
+      videoGuidesTitle: 'সফটওয়্যার গাইড ভিডিও',
+      videoGuidesSubtitle: 'ধাপে ধাপে ব্যবহার ও ইনস্টলেশন টিউটোরিয়াল',
+      videoStepPrefix: 'ভিডিও',
+      descriptionTitle: 'বিবরণ',
+      screenshotsTitle: 'স্ক্রিনশট',
+      alsoAvailableOn: 'অন্যান্য ভার্সন:',
+      sharedLicenseNote: 'একটি লাইসেন্স-কী দিয়েই সব লিংকড ভার্সন ব্যবহার করা যাবে',
+      unlockWithLicenseBtn: 'আগে থেকেই লাইসেন্স-কী আছে?',
+      unlockKeyPlaceholder: 'লাইসেন্স-কী লিখুন (TP-XXXX-XXXX-XXXX)',
+      unlockVerifyBtn: 'আনলক ও ডাউনলোড',
+      unlockSuccess: 'লাইসেন্স যাচাই সফল! ডাউনলোড আনলক হয়েছে।',
+      unlockInvalid: 'লাইসেন্স-কী সঠিক নয়, মেয়াদোত্তীর্ণ, অথবা এই অ্যাপ গ্রুপের জন্য প্রযোজ্য নয়।',
     },
     licensePage: {
       title: 'লাইসেন্স কী যাচাই ও আনলক',
@@ -813,6 +867,24 @@ export const translations: Record<Language, Translations> = {
       licenseKeyLabel: 'आपकी लाइसेंस कुंजी (License Key)',
       graceNote: 'आपका एक्सेस तुरंत सक्रिय है। बैकग्राउंड में SMS सत्यापन पूरा किया जाएगा।',
       checkLicenseStatus: 'लाइसेंस स्थिति जांचें',
+      quickNavScreenshots: 'स्क्रीनशॉट',
+      quickNavDescription: 'विवरण',
+      quickNavInstallGuide: 'इंस्टॉल गाइड',
+      quickNavVideoGuide: 'वीडियो गाइड',
+      quickNavCheckout: 'लाइसेंस / चेकआउट',
+      quickNavDownload: 'डाउनलोड',
+      videoGuidesTitle: 'सॉफ़्टवेयर गाइड वीडियो',
+      videoGuidesSubtitle: 'सेटअप और उपयोग के लिए चरण-दर-चरण वीडियो ट्यूटोरियल',
+      videoStepPrefix: 'वीडियो',
+      descriptionTitle: 'विवरण',
+      screenshotsTitle: 'स्क्रीनशॉट',
+      alsoAvailableOn: 'अन्य प्लेटफ़ॉर्म:',
+      sharedLicenseNote: 'एक ही लाइसेंस कुंजी सभी लिंक किए गए वर्ज़न पर काम करेगी',
+      unlockWithLicenseBtn: 'क्या पहले से लाइसेंस कुंजी है?',
+      unlockKeyPlaceholder: 'लाइसेंस कुंजी दर्ज करें (TP-XXXX-XXXX-XXXX)',
+      unlockVerifyBtn: 'अनलॉक और डाउनलोड करें',
+      unlockSuccess: 'लाइसेंस सत्यापित! डाउनलोड अनलॉक हो गया है।',
+      unlockInvalid: 'लाइसेंस कुंजी अमान्य, समाप्त हो चुकी है, या इस ऐप समूह के लिए मान्य नहीं है।',
     },
     licensePage: {
       title: 'लाइसेंस कुंजी सत्यापन और अनलॉक',

@@ -52,7 +52,8 @@ service cloud.firestore {
       data.keys().hasOnly([
         'name', 'slug', 'tagline', 'description', 'category', 'platform',
         'fileType', 'version', 'fileSize', 'downloadUrl', 'thumbnailUrl',
-        'screenshots', 'installGuide', 'price', 'pricingMode', 'currency',
+        'screenshots', 'installGuide', 'guideVideos', 'linkedSoftwareIds', 'licenseGroupId',
+        'price', 'pricingMode', 'currency',
         'plans', 'generateLicenseKey', 'gracePeriodHours', 'maxDevices',
         'downloadsCount', 'status', 'featured', 'createdAt', 'updatedAt'
       ]) &&
@@ -69,6 +70,21 @@ service cloud.firestore {
       (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 1000)) &&
       (!('screenshots' in data) || (data.screenshots is list && data.screenshots.size() <= 10 && (data.screenshots.size() == 0 || data.screenshots[0] is string))) &&
       (!('installGuide' in data) || (data.installGuide is string && data.installGuide.size() <= 4000)) &&
+      (!('guideVideos' in data) || (
+        data.guideVideos is list &&
+        data.guideVideos.size() <= 25 &&
+        (data.guideVideos.size() == 0 || (
+          data.guideVideos[0] is map &&
+          data.guideVideos[0].keys().hasAll(['id', 'title', 'embedInput']) &&
+          data.guideVideos[0].keys().hasOnly(['id', 'title', 'embedInput', 'description']) &&
+          data.guideVideos[0].id is string && data.guideVideos[0].id.size() >= 1 && data.guideVideos[0].id.size() <= 80 &&
+          data.guideVideos[0].title is string && data.guideVideos[0].title.size() >= 1 && data.guideVideos[0].title.size() <= 200 &&
+          data.guideVideos[0].embedInput is string && data.guideVideos[0].embedInput.size() >= 5 && data.guideVideos[0].embedInput.size() <= 1500 &&
+          (!('description' in data.guideVideos[0]) || (data.guideVideos[0].description is string && data.guideVideos[0].description.size() <= 500))
+        ))
+      )) &&
+      (!('linkedSoftwareIds' in data) || (data.linkedSoftwareIds is list && data.linkedSoftwareIds.size() <= 10 && (data.linkedSoftwareIds.size() == 0 || data.linkedSoftwareIds[0] is string))) &&
+      (!('licenseGroupId' in data) || (data.licenseGroupId is string && data.licenseGroupId.size() <= 80 && data.licenseGroupId.matches('^[a-zA-Z0-9_\\-]*$'))) &&
       (data.price is int || data.price is float) && data.price >= 0 && data.price <= 1000000 &&
       (!('pricingMode' in data) || data.pricingMode in ['free', 'paid_download', 'freemium_license']) &&
       (!('currency' in data) || data.currency in ['USD', 'BDT']) &&
@@ -138,7 +154,8 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'orderId', 'softwareId', 'softwareName', 'planId', 'planName', 'durationDays',
-        'currency', 'amount', 'couponCode', 'paymentMethod', 'customerName',
+        'currency', 'amount', 'originalAmount', 'discountAmount', 'couponCode',
+        'pricingSource', 'paymentMethod', 'customerName',
         'customerEmail', 'senderPhone', 'trxId', 'licenseKey', 'status',
         'graceUntilMs', 'expiresAtMs', 'notes', 'createdAt', 'updatedAt'
       ]) &&
@@ -150,7 +167,10 @@ service cloud.firestore {
       (!('durationDays' in data) || (data.durationDays is int && data.durationDays >= 0 && data.durationDays <= 36500)) &&
       data.currency in ['USD', 'BDT'] &&
       (data.amount is int || data.amount is float) && data.amount >= 0 && data.amount <= 1000000 &&
+      (!('originalAmount' in data) || ((data.originalAmount is int || data.originalAmount is float) && data.originalAmount >= 0 && data.originalAmount <= 1000000)) &&
+      (!('discountAmount' in data) || ((data.discountAmount is int || data.discountAmount is float) && data.discountAmount >= 0 && data.discountAmount <= 1000000)) &&
       (!('couponCode' in data) || (data.couponCode is string && data.couponCode.size() <= 40)) &&
+      (!('pricingSource' in data) || data.pricingSource in ['server', 'legacy']) &&
       data.paymentMethod in ['bkash', 'nagad', 'free'] &&
       data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
       data.customerEmail is string && data.customerEmail.size() >= 3 && data.customerEmail.size() <= 200 &&
@@ -173,7 +193,8 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'licenseKey', 'orderId', 'softwareId', 'softwareName', 'planId', 'planName',
-        'durationDays', 'currency', 'amount', 'paymentMethod', 'senderPhone', 'trxId',
+        'durationDays', 'currency', 'amount', 'originalAmount', 'discountAmount',
+        'couponCode', 'pricingSource', 'paymentMethod', 'senderPhone', 'trxId',
         'status', 'graceUntilMs', 'expiresAtMs', 'maxDevices', 'boundDevices',
         'resubmittedTrxId', 'resubmittedPhone', 'resubmittedPaymentMethod', 'resubmittedAtMs',
         'createdAt', 'updatedAt'
@@ -187,6 +208,10 @@ service cloud.firestore {
       (!('durationDays' in data) || (data.durationDays is int && data.durationDays >= 0 && data.durationDays <= 36500)) &&
       data.currency in ['USD', 'BDT'] &&
       (data.amount is int || data.amount is float) && data.amount >= 0 && data.amount <= 1000000 &&
+      (!('originalAmount' in data) || ((data.originalAmount is int || data.originalAmount is float) && data.originalAmount >= 0 && data.originalAmount <= 1000000)) &&
+      (!('discountAmount' in data) || ((data.discountAmount is int || data.discountAmount is float) && data.discountAmount >= 0 && data.discountAmount <= 1000000)) &&
+      (!('couponCode' in data) || (data.couponCode is string && data.couponCode.size() <= 40)) &&
+      (!('pricingSource' in data) || data.pricingSource in ['server', 'legacy']) &&
       (!('paymentMethod' in data) || data.paymentMethod in ['bkash', 'nagad', 'free']) &&
       (!('senderPhone' in data) || (data.senderPhone is string && data.senderPhone.size() <= 30)) &&
       data.trxId is string && data.trxId.size() >= 2 && data.trxId.size() <= 60 &&
@@ -311,15 +336,13 @@ service cloud.firestore {
 
     match /orders/{orderId} {
       allow get, list: if isAdmin();
-      allow create: if isValidId(orderId) &&
+      allow create: if isAdmin() &&
+        isValidId(orderId) &&
         isValidOrder(incoming()) &&
         incoming().orderId == orderId &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/software/$(incoming().softwareId)) && (
-          isAdmin() ||
-          incoming().status == 'provisional'
-        );
+        exists(/databases/$(database)/documents/software/$(incoming().softwareId));
       allow update: if isAdmin() &&
         isValidId(orderId) &&
         isValidOrder(incoming()) &&
@@ -332,19 +355,13 @@ service cloud.firestore {
     match /licenses/{licenseKey} {
       allow get: if isValidLicenseKey(licenseKey);
       allow list: if isAdmin();
-      allow create: if isValidLicenseKey(licenseKey) &&
+      allow create: if isAdmin() &&
+        isValidLicenseKey(licenseKey) &&
         isValidLicense(incoming()) &&
         incoming().licenseKey == licenseKey &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/software/$(incoming().softwareId)) && (
-          isAdmin() ||
-          (
-            incoming().status == 'provisional' &&
-            incoming().boundDevices.size() == 0 &&
-            existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
-          )
-        );
+        exists(/databases/$(database)/documents/software/$(incoming().softwareId));
       allow update: if isValidLicenseKey(licenseKey) &&
         isValidLicense(incoming()) &&
         incoming().licenseKey == existing().licenseKey &&

@@ -14,6 +14,8 @@ import {
 import {
   AlertCircle,
   Archive,
+  ArrowDown,
+  ArrowUp,
   Ban,
   BarChart3,
   Check,
@@ -26,6 +28,7 @@ import {
   ExternalLink,
   Globe,
   KeyRound,
+  Link2,
   Lock,
   LogOut,
   Mail,
@@ -41,6 +44,7 @@ import {
   Trash2,
   Unlock,
   Upload,
+  Video,
   Image as ImageIcon,
   FileArchive,
   X,
@@ -48,6 +52,9 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { seedStarterCatalog } from '../lib/seedData';
 import { useApp } from '../context/AppContext';
+import { PlatformIcon } from '../components/PlatformIcon';
+import { extractYouTubeVideoId } from '../utils/youtube';
+import { optimizeImageToWebP } from '../utils/imageOptimize';
 import type {
   CouponCode,
   CouponScope,
@@ -60,6 +67,7 @@ import type {
   SmsTransaction,
   SoftwareCategory,
   SoftwareFileType,
+  SoftwareGuideVideo,
   SoftwareItem,
   SoftwarePlatform,
   SoftwarePricingMode,
@@ -86,6 +94,11 @@ const EMPTY_SOFTWARE_FORM = {
   thumbnailUrl: '/src/assets/images/app_preview_desktop_1794404736026.jpg',
   screenshots: [] as string[],
   installGuide: '',
+  guideVideos: [] as SoftwareGuideVideo[],
+  linkedSoftwareIds: [] as string[],
+  shareLicenseAcrossLinked: false,
+  licenseGroupId: '',
+  syncLinksTwoWay: true,
   price: 0,
   pricingMode: 'free' as SoftwarePricingMode,
   currency: 'BDT' as CurrencyCode,
@@ -312,7 +325,8 @@ export function AdminPage() {
     setUploadError(null);
     setImageUploadProgress(0);
     try {
-      const url = await uploadToGitHubReleases(file, setImageUploadProgress);
+      const optimized = await optimizeImageToWebP(file, { maxDimension: 512, quality: 0.85 });
+      const url = await uploadToGitHubReleases(optimized, setImageUploadProgress);
       sessionSoftwareUploadsRef.current.push(url);
       setSoftwareForm((prev) => ({ ...prev, thumbnailUrl: url }));
     } catch (err) {
@@ -332,7 +346,8 @@ export function AdminPage() {
     try {
       const uploadedUrls: string[] = [];
       for (const file of selected) {
-        const url = await uploadToGitHubReleases(file, () => {});
+        const optimized = await optimizeImageToWebP(file, { maxDimension: 1440, quality: 0.82 });
+        const url = await uploadToGitHubReleases(optimized, () => {});
         sessionSoftwareUploadsRef.current.push(url);
         uploadedUrls.push(url);
       }
@@ -835,6 +850,11 @@ export function AdminPage() {
       thumbnailUrl: item.thumbnailUrl || '',
       screenshots: item.screenshots || [],
       installGuide: item.installGuide || '',
+      guideVideos: item.guideVideos || [],
+      linkedSoftwareIds: item.linkedSoftwareIds || [],
+      shareLicenseAcrossLinked: Boolean(item.licenseGroupId && item.licenseGroupId.trim()),
+      licenseGroupId: item.licenseGroupId || '',
+      syncLinksTwoWay: true,
       price: item.price,
       pricingMode: inferredMode,
       currency: item.currency || 'USD',
@@ -966,6 +986,34 @@ export function AdminPage() {
         description: (p.description || '').trim().slice(0, 160),
       }));
 
+    const cleanGuideVideos: SoftwareGuideVideo[] = softwareForm.guideVideos
+      .map((v, idx) => ({
+        id: (v.id || `vid_${Date.now()}_${idx + 1}`).trim().slice(0, 80),
+        title: v.title.trim().slice(0, 200),
+        embedInput: v.embedInput.trim().slice(0, 1500),
+        description: (v.description || '').trim().slice(0, 500),
+      }))
+      .filter((v) => v.title.length > 0 && v.embedInput.length >= 5)
+      .slice(0, 25);
+
+    const cleanLinkedIds = Array.from(
+      new Set(
+        softwareForm.linkedSoftwareIds
+          .map((lid) => lid.trim())
+          .filter((lid) => lid && lid !== docId && lid !== editingId)
+      )
+    ).slice(0, 10);
+
+    const cleanLicenseGroupId = softwareForm.shareLicenseAcrossLinked
+      ? (
+          softwareForm.licenseGroupId
+            .trim()
+            .replace(/[^a-zA-Z0-9_-]/g, '-')
+            .toLowerCase()
+            .replace(/^-+|-+$/g, '') || cleanSlug
+        ).slice(0, 80)
+      : '';
+
     const pricingFields = {
       price:
         softwareForm.pricingMode === 'free'
@@ -983,6 +1031,10 @@ export function AdminPage() {
     };
 
     try {
+      const previousLinkedIds = editingId
+        ? softwareList.find((s) => s.id === editingId)?.linkedSoftwareIds || []
+        : [];
+
       if (editingId && cleanSlug === editingId) {
         await updateDoc(doc(db, 'software', docId), {
           name: softwareForm.name.trim(),
@@ -998,6 +1050,9 @@ export function AdminPage() {
           thumbnailUrl: softwareForm.thumbnailUrl.trim(),
           screenshots: softwareForm.screenshots,
           installGuide: softwareForm.installGuide.trim(),
+          guideVideos: cleanGuideVideos,
+          linkedSoftwareIds: cleanLinkedIds,
+          licenseGroupId: cleanLicenseGroupId,
           ...pricingFields,
           featured: Boolean(softwareForm.featured),
           updatedAt: serverTimestamp(),
@@ -1018,6 +1073,9 @@ export function AdminPage() {
           thumbnailUrl: softwareForm.thumbnailUrl.trim(),
           screenshots: softwareForm.screenshots,
           installGuide: softwareForm.installGuide.trim(),
+          guideVideos: cleanGuideVideos,
+          linkedSoftwareIds: cleanLinkedIds,
+          licenseGroupId: cleanLicenseGroupId,
           ...pricingFields,
           downloadsCount: existingItem?.downloadsCount ?? 0,
           status: existingItem?.status ?? 'active',
@@ -1072,6 +1130,9 @@ export function AdminPage() {
           thumbnailUrl: softwareForm.thumbnailUrl.trim(),
           screenshots: softwareForm.screenshots,
           installGuide: softwareForm.installGuide.trim(),
+          guideVideos: cleanGuideVideos,
+          linkedSoftwareIds: cleanLinkedIds,
+          licenseGroupId: cleanLicenseGroupId,
           ...pricingFields,
           downloadsCount: 0,
           status: 'active',
@@ -1079,6 +1140,43 @@ export function AdminPage() {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+      }
+
+      // Auto-sync bidirectional links & shared license group to selected software versions
+      if (softwareForm.syncLinksTwoWay) {
+        const allGroupMembers = [docId, ...cleanLinkedIds];
+        for (const targetId of cleanLinkedIds) {
+          const targetItem = softwareList.find((s) => s.id === targetId);
+          if (!targetItem) continue;
+          const nextTargetLinks = Array.from(
+            new Set([
+              ...(targetItem.linkedSoftwareIds || []).filter((lid) => lid !== editingId),
+              ...allGroupMembers,
+            ])
+          )
+            .filter((lid) => lid !== targetId)
+            .slice(0, 10);
+
+          await updateDoc(doc(db, 'software', targetId), {
+            linkedSoftwareIds: nextTargetLinks,
+            ...(cleanLicenseGroupId ? { licenseGroupId: cleanLicenseGroupId } : {}),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+
+        // Remove stale back-links from software that were explicitly unchecked
+        const removedIds = previousLinkedIds.filter((pid) => !cleanLinkedIds.includes(pid));
+        for (const removedId of removedIds) {
+          const targetItem = softwareList.find((s) => s.id === removedId);
+          if (!targetItem) continue;
+          const filtered = (targetItem.linkedSoftwareIds || []).filter(
+            (lid) => lid !== docId && lid !== editingId
+          );
+          await updateDoc(doc(db, 'software', removedId), {
+            linkedSoftwareIds: filtered,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
       }
       // Remove any replaced or discarded GitHub Release files no longer referenced anywhere
       const finalKeptSet = new Set(
@@ -1196,7 +1294,8 @@ export function AdminPage() {
     setHeroBannerUploading(true);
     setHeroBannerUploadProgress(0);
     try {
-      const url = await uploadToGitHubReleases(file, setHeroBannerUploadProgress);
+      const optimized = await optimizeImageToWebP(file, { maxDimension: 1920, quality: 0.84 });
+      const url = await uploadToGitHubReleases(optimized, setHeroBannerUploadProgress);
       sessionHeroUploadsRef.current.push(url);
       setHeroBannerUrl(url);
     } catch (err) {
@@ -2102,6 +2201,10 @@ export function AdminPage() {
                             </div>
                             <div className="text-xs font-mono text-slate-500 dark:text-zinc-400">
                               {ord.planName || 'Standard'} · {sym}{ord.amount}
+                              {ord.discountAmount && ord.discountAmount > 0 && ord.originalAmount
+                                ? ` (${sym}${ord.originalAmount} − ${sym}${ord.discountAmount})`
+                                : ''}
+                              {ord.couponCode ? ` · ${ord.couponCode}` : ''}
                             </div>
                           </td>
                           <td className="py-3 px-4 font-mono text-xs">
@@ -2642,9 +2745,9 @@ export function AdminPage() {
 
       {/* Software Add/Edit Modal */}
       {showSoftwareModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-start sm:items-center justify-center p-4">
-          <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xl">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-zinc-800 shrink-0">
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-4 lg:p-6">
+          <div className="w-full max-w-7xl h-[92vh] max-h-[94vh] flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xl">
+            <div className="flex items-center justify-between px-6 sm:px-8 py-4 border-b border-slate-200 dark:border-zinc-800 shrink-0">
               <h2 className="font-display text-xl font-bold text-slate-900 dark:text-zinc-50">
                 {editingId ? t.admin.editSoftware : t.admin.addSoftware}
               </h2>
@@ -2657,7 +2760,7 @@ export function AdminPage() {
               </button>
             </div>
 
-            <form onSubmit={handleSaveSoftware} className="flex-1 overflow-y-auto p-6 space-y-4">
+            <form onSubmit={handleSaveSoftware} className="flex-1 overflow-y-auto p-6 sm:p-8 space-y-5">
               {githubConfigured === false && (
                 <div className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-800 dark:text-amber-300">
                   GitHub Releases upload requires <span className="font-mono">GITHUB_TOKEN</span>, <span className="font-mono">GITHUB_REPO_OWNER</span>, and <span className="font-mono">GITHUB_REPO_NAME</span> in your server environment variables (Render / <span className="font-mono">.env</span>).
@@ -3193,6 +3296,281 @@ export function AdminPage() {
                   onChange={(e) => setSoftwareForm({ ...softwareForm, installGuide: e.target.value })}
                   className="mt-1 w-full p-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-sm"
                 />
+              </div>
+
+              {/* Step-by-Step Software Guide Videos (YouTube Embeds) */}
+              <div className="space-y-3 rounded-xl border border-slate-200 dark:border-zinc-800 p-4 bg-slate-50/70 dark:bg-zinc-950/60">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 flex items-center gap-1.5">
+                      <Video className="w-4 h-4 text-teal-600" />
+                      Software Guide Videos ({softwareForm.guideVideos.length}/25)
+                    </label>
+                    <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                      Add numbered YouTube tutorial videos. Paste full YouTube &lt;iframe&gt; embed code or any YouTube link.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={softwareForm.guideVideos.length >= 25}
+                    onClick={() =>
+                      setSoftwareForm((prev) => ({
+                        ...prev,
+                        guideVideos: [
+                          ...prev.guideVideos,
+                          {
+                            id: `vid_${Date.now()}_${prev.guideVideos.length + 1}`,
+                            title: '',
+                            embedInput: '',
+                            description: '',
+                          },
+                        ],
+                      }))
+                    }
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-40 transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add Video
+                  </button>
+                </div>
+
+                {softwareForm.guideVideos.length === 0 ? (
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                    No guide videos added yet. Click &quot;Add Video&quot; to attach step-by-step tutorials below the Installation Guide.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {softwareForm.guideVideos.map((vid, idx) => {
+                      const detectedId = extractYouTubeVideoId(vid.embedInput);
+                      return (
+                        <div
+                          key={vid.id}
+                          className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 space-y-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-teal-500/15 text-teal-800 dark:bg-teal-500/20 dark:text-teal-300">
+                                Video #{idx + 1}
+                              </span>
+                              {vid.embedInput.trim().length > 0 && (
+                                <span
+                                  className={`text-[11px] font-mono inline-flex items-center gap-1 ${
+                                    detectedId
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : 'text-amber-700 dark:text-amber-400'
+                                  }`}
+                                >
+                                  {detectedId ? (
+                                    <>
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      ID: {detectedId}
+                                    </>
+                                  ) : (
+                                    <>
+                                      <AlertCircle className="w-3.5 h-3.5" />
+                                      Invalid YouTube embed/URL
+                                    </>
+                                  )}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => {
+                                  if (idx === 0) return;
+                                  const next = [...softwareForm.guideVideos];
+                                  [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                                  setSoftwareForm({ ...softwareForm, guideVideos: next });
+                                }}
+                                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-30 cursor-pointer"
+                                title="Move Up"
+                                aria-label="Move video up"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === softwareForm.guideVideos.length - 1}
+                                onClick={() => {
+                                  if (idx === softwareForm.guideVideos.length - 1) return;
+                                  const next = [...softwareForm.guideVideos];
+                                  [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+                                  setSoftwareForm({ ...softwareForm, guideVideos: next });
+                                }}
+                                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-30 cursor-pointer"
+                                title="Move Down"
+                                aria-label="Move video down"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSoftwareForm({
+                                    ...softwareForm,
+                                    guideVideos: softwareForm.guideVideos.filter((_, i) => i !== idx),
+                                  })
+                                }
+                                className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                                title="Remove Video"
+                                aria-label="Remove video"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              value={vid.title}
+                              onChange={(e) => {
+                                const next = [...softwareForm.guideVideos];
+                                next[idx] = { ...vid, title: e.target.value };
+                                setSoftwareForm({ ...softwareForm, guideVideos: next });
+                              }}
+                              placeholder={`Video ${idx + 1} Topic / Title (e.g. How to Install)`}
+                              className="h-9 px-3 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-xs"
+                            />
+                            <input
+                              type="text"
+                              value={vid.description || ''}
+                              onChange={(e) => {
+                                const next = [...softwareForm.guideVideos];
+                                next[idx] = { ...vid, description: e.target.value };
+                                setSoftwareForm({ ...softwareForm, guideVideos: next });
+                              }}
+                              placeholder="Short topic note (optional)"
+                              className="h-9 px-3 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-xs"
+                            />
+                          </div>
+
+                          <textarea
+                            rows={2}
+                            value={vid.embedInput}
+                            onChange={(e) => {
+                              const next = [...softwareForm.guideVideos];
+                              next[idx] = { ...vid, embedInput: e.target.value };
+                              setSoftwareForm({ ...softwareForm, guideVideos: next });
+                            }}
+                            placeholder='Paste YouTube <iframe> embed code or URL (e.g. https://youtu.be/...)'
+                            className="w-full p-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-xs font-mono"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Multi-Platform Linked Versions & Shared License */}
+              <div className="space-y-3 rounded-xl border border-slate-200 dark:border-zinc-800 p-4 bg-slate-50/70 dark:bg-zinc-950/60">
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 flex items-center gap-1.5">
+                    <Link2 className="w-4 h-4 text-teal-600" />
+                    Other Platform Versions ({softwareForm.linkedSoftwareIds.length}/10)
+                  </label>
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                    Link Windows, Android, Chrome, or macOS editions of this same app so visitors can switch directly from the page.
+                  </p>
+                </div>
+
+                {softwareList.filter((s) => s.id !== editingId && s.id !== cleanSlugPreview).length === 0 ? (
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                    Publish another software package first (e.g., PC or Android version), then tick it here to link them together.
+                  </p>
+                ) : (
+                  <div className="max-h-40 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5 pr-1">
+                    {softwareList
+                      .filter((s) => s.id !== editingId && s.id !== cleanSlugPreview)
+                      .map((cand) => {
+                        const isChecked = softwareForm.linkedSoftwareIds.includes(cand.id);
+                        return (
+                          <label
+                            key={cand.id}
+                            className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                              isChecked
+                                ? 'border-teal-600/50 bg-teal-500/10 text-teal-950 dark:text-teal-100'
+                                : 'border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-300'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setSoftwareForm((prev) => ({
+                                  ...prev,
+                                  linkedSoftwareIds: checked
+                                    ? Array.from(new Set([...prev.linkedSoftwareIds, cand.id])).slice(0, 10)
+                                    : prev.linkedSoftwareIds.filter((id) => id !== cand.id),
+                                }));
+                              }}
+                              className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                            />
+                            <PlatformIcon platform={cand.platform} className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                            <span className="truncate font-medium flex-1">{cand.name}</span>
+                            <span className="font-mono text-[10px] opacity-70 shrink-0">
+                              {cand.platform}
+                            </span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                )}
+
+                <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-zinc-800">
+                  <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={softwareForm.syncLinksTwoWay}
+                      onChange={(e) =>
+                        setSoftwareForm({ ...softwareForm, syncLinksTwoWay: e.target.checked })
+                      }
+                      className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                    />
+                    <span>Auto-sync links across selected versions</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={softwareForm.shareLicenseAcrossLinked}
+                      onChange={(e) =>
+                        setSoftwareForm({
+                          ...softwareForm,
+                          shareLicenseAcrossLinked: e.target.checked,
+                          licenseGroupId:
+                            e.target.checked && !softwareForm.licenseGroupId
+                              ? cleanSlugPreview || 'shared-app'
+                              : softwareForm.licenseGroupId,
+                        })
+                      }
+                      className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                    />
+                    <span>Share 1 License Key across linked versions (no double payment)</span>
+                  </label>
+
+                  {softwareForm.shareLicenseAcrossLinked && (
+                    <div className="pl-6">
+                      <input
+                        type="text"
+                        value={softwareForm.licenseGroupId}
+                        onChange={(e) =>
+                          setSoftwareForm({
+                            ...softwareForm,
+                            licenseGroupId: e.target.value.replace(/[^a-zA-Z0-9_-]/g, '-').toLowerCase(),
+                          })
+                        }
+                        placeholder={`Shared License Group ID (default: ${cleanSlugPreview || 'slug'})`}
+                        className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-xs font-mono"
+                      />
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Live Rank Math-Style SEO Score & Google Search Preview */}

@@ -208,6 +208,9 @@ export function HomePage() {
             <img
               src={heroImage}
               alt="Toolpotro verified software distribution"
+              loading="eager"
+              fetchPriority="high"
+              decoding="async"
               referrerPolicy="no-referrer"
               onError={() => setHeroImgError(true)}
               className="absolute inset-0 w-full h-full object-cover object-center blur-[2px] scale-[1.02] transition-opacity duration-300"
@@ -362,6 +365,8 @@ export function HomePage() {
                               <img
                                 src={item.thumbnailUrl}
                                 alt={item.name}
+                                loading="lazy"
+                                decoding="async"
                                 referrerPolicy="no-referrer"
                                 onError={() =>
                                   setFailedSuggestionImgs((prev) => ({

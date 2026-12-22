@@ -18,6 +18,13 @@ export interface SubscriptionPlan {
   description?: string;
 }
 
+export interface SoftwareGuideVideo {
+  id: string;
+  title: string;
+  embedInput: string;
+  description?: string;
+}
+
 export interface SoftwareItem {
   id: string;
   name: string;
@@ -33,6 +40,9 @@ export interface SoftwareItem {
   thumbnailUrl?: string;
   screenshots?: string[];
   installGuide?: string;
+  guideVideos?: SoftwareGuideVideo[];
+  linkedSoftwareIds?: string[];
+  licenseGroupId?: string;
   price: number;
   pricingMode?: SoftwarePricingMode;
   currency?: CurrencyCode;
@@ -88,7 +98,10 @@ export interface PaymentOrder {
   durationDays?: number;
   currency: CurrencyCode;
   amount: number;
+  originalAmount?: number;
+  discountAmount?: number;
   couponCode?: string;
+  pricingSource?: 'server' | 'legacy';
   paymentMethod: PaymentMethod;
   customerName: string;
   customerEmail: string;
@@ -114,6 +127,10 @@ export interface LicenseRecord {
   durationDays?: number;
   currency: CurrencyCode;
   amount: number;
+  originalAmount?: number;
+  discountAmount?: number;
+  couponCode?: string;
+  pricingSource?: 'server' | 'legacy';
   paymentMethod?: PaymentMethod;
   senderPhone?: string;
   trxId: string;

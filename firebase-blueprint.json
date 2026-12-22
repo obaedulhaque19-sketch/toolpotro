@@ -18,6 +18,9 @@
         "thumbnailUrl": { "type": "string", "maxLength": 1000 },
         "screenshots": { "type": "array" },
         "installGuide": { "type": "string", "maxLength": 4000 },
+        "guideVideos": { "type": "array" },
+        "linkedSoftwareIds": { "type": "array" },
+        "licenseGroupId": { "type": "string", "maxLength": 80 },
         "price": { "type": "number" },
         "pricingMode": { "type": "string", "enum": ["free", "paid_download", "freemium_license"] },
         "currency": { "type": "string", "enum": ["USD", "BDT"] },
@@ -108,7 +111,10 @@
         "durationDays": { "type": "integer" },
         "currency": { "type": "string", "enum": ["USD", "BDT"] },
         "amount": { "type": "number" },
+        "originalAmount": { "type": "number" },
+        "discountAmount": { "type": "number" },
         "couponCode": { "type": "string", "maxLength": 40 },
+        "pricingSource": { "type": "string", "enum": ["server", "legacy"] },
         "paymentMethod": { "type": "string", "enum": ["bkash", "nagad", "free"] },
         "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "customerEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
@@ -154,6 +160,10 @@
         "durationDays": { "type": "integer" },
         "currency": { "type": "string", "enum": ["USD", "BDT"] },
         "amount": { "type": "number" },
+        "originalAmount": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "couponCode": { "type": "string", "maxLength": 40 },
+        "pricingSource": { "type": "string", "enum": ["server", "legacy"] },
         "paymentMethod": { "type": "string", "enum": ["bkash", "nagad", "free"] },
         "senderPhone": { "type": "string", "maxLength": 30 },
         "trxId": { "type": "string", "minLength": 2, "maxLength": 60 },
@@ -259,11 +269,11 @@
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/PaymentOrder" },
-      "description": "Checkout orders with customer PII; public create with provisional status, admin-only read/update/delete."
+      "description": "Checkout orders with customer PII; created via server-side pricing validation (admin/Service Account only), admin-only read/update/delete."
     },
     "/licenses/{licenseKey}": {
       "schema": { "$ref": "#/entities/LicenseRecord" },
-      "description": "Non-PII license state keyed by unguessable License Key; single-doc get by key, admin-only list/verification."
+      "description": "Non-PII license state keyed by unguessable License Key; created via server-side pricing validation (admin/Service Account only), single-doc get by key, admin-only list/verification."
     },
     "/smsTransactions/{trxId}": {
       "schema": { "$ref": "#/entities/SmsTransaction" },
