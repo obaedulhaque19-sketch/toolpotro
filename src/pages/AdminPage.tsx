@@ -18,6 +18,7 @@ import {
   ArrowUp,
   Ban,
   BarChart3,
+  Calendar,
   Check,
   CheckCircle2,
   Clock,
@@ -28,6 +29,7 @@ import {
   ExternalLink,
   Globe,
   KeyRound,
+  Laptop,
   Link2,
   Lock,
   LogOut,
@@ -36,6 +38,8 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
+  Server,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
@@ -74,7 +78,14 @@ import type {
   SubscriptionPlan,
 } from '../types';
 
-type AdminTab = 'software' | 'payments' | 'coupons' | 'analytics' | 'heroBanner' | 'seoSettings';
+type AdminTab =
+  | 'software'
+  | 'payments'
+  | 'coupons'
+  | 'analytics'
+  | 'heroBanner'
+  | 'seoSettings'
+  | 'licenses';
 
 const DEFAULT_CONTACT_EMAIL = 'obaedulhaque19@gmail.com';
 const DEFAULT_FACEBOOK_URL = 'https://www.facebook.com/toolpotro';
@@ -106,6 +117,7 @@ const EMPTY_SOFTWARE_FORM = {
   generateLicenseKey: false,
   gracePeriodHours: 2,
   maxDevices: 1,
+  maxTransfersPerMonth: 3,
   featured: false,
 };
 
@@ -165,6 +177,29 @@ export function AdminPage() {
   const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [pendingDeleteOrder, setPendingDeleteOrder] = useState<PaymentOrder | null>(null);
   const [deletingOrder, setDeletingOrder] = useState(false);
+
+  // License Verify Tab State
+  const [licenseSearch, setLicenseSearch] = useState('');
+  const [licenseStatusFilter, setLicenseStatusFilter] = useState<
+    'all' | LicenseStatus | 'expired'
+  >('all');
+  const [copiedKeyId, setCopiedKeyId] = useState<string | null>(null);
+  const [copiedVerifyUrl, setCopiedVerifyUrl] = useState(false);
+  const [clearingLicenseCache, setClearingLicenseCache] = useState(false);
+  const [licenseActionBusyId, setLicenseActionBusyId] = useState<string | null>(null);
+  const [licenseFeedback, setLicenseFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [editingLicense, setEditingLicense] = useState<LicenseRecord | null>(null);
+  const [licenseEditForm, setLicenseEditForm] = useState({
+    status: 'verified' as LicenseStatus,
+    isLifetime: true,
+    expiryDate: '',
+    maxDevices: 1,
+    maxTransfersPerMonth: 3,
+  });
+  const [savingLicenseEdit, setSavingLicenseEdit] = useState(false);
 
   // Software Modal State
   const [showSoftwareModal, setShowSoftwareModal] = useState(false);
@@ -291,6 +326,23 @@ export function AdminPage() {
       });
     } catch {
       // Non-fatal cleanup error; never block primary Firestore save/delete
+    }
+  };
+
+  const invalidateServerLicenseCache = async (licenseKey?: string, clearAll = false) => {
+    if (!user) return;
+    try {
+      const idToken = await user.getIdToken();
+      await fetch('/api/license/cache-invalidate', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(clearAll ? { clearAll: true } : { licenseKey: licenseKey || '' }),
+      });
+    } catch {
+      // Non-fatal: cache still refreshes automatically after TTL
     }
   };
 
@@ -862,6 +914,8 @@ export function AdminPage() {
       generateLicenseKey: Boolean(item.generateLicenseKey ?? inferredMode !== 'free'),
       gracePeriodHours: typeof item.gracePeriodHours === 'number' ? item.gracePeriodHours : 2,
       maxDevices: typeof item.maxDevices === 'number' ? item.maxDevices : 1,
+      maxTransfersPerMonth:
+        typeof item.maxTransfersPerMonth === 'number' ? item.maxTransfersPerMonth : 3,
       featured: item.featured,
     });
     setShowSoftwareModal(true);
@@ -1028,6 +1082,10 @@ export function AdminPage() {
         softwareForm.pricingMode === 'free' ? false : Boolean(softwareForm.generateLicenseKey),
       gracePeriodHours: Math.max(0, Math.min(168, Number(softwareForm.gracePeriodHours) || 0)),
       maxDevices: Math.max(1, Math.min(50, Math.floor(Number(softwareForm.maxDevices) || 1))),
+      maxTransfersPerMonth: Math.max(
+        0,
+        Math.min(100, Math.floor(Number(softwareForm.maxTransfersPerMonth ?? 3)))
+      ),
     };
 
     try {
@@ -1201,6 +1259,7 @@ export function AdminPage() {
         void deleteGitHubAssets(orphanedUrls);
       }
 
+      void invalidateServerLicenseCache(undefined, true);
       sessionSoftwareUploadsRef.current = [];
       originalSoftwareAssetsRef.current = [];
       setShowSoftwareModal(false);
@@ -1446,6 +1505,9 @@ export function AdminPage() {
         });
       }
       await batch.commit();
+      if (order.licenseKey) {
+        void invalidateServerLicenseCache(order.licenseKey);
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `orders/${order.orderId}`);
     }
@@ -1457,6 +1519,7 @@ export function AdminPage() {
       await deleteDoc(doc(db, 'orders', order.orderId));
       if (order.licenseKey) {
         await deleteDoc(doc(db, 'licenses', order.licenseKey));
+        void invalidateServerLicenseCache(order.licenseKey);
       }
       setPendingDeleteOrder(null);
     } catch (err) {
@@ -1465,6 +1528,224 @@ export function AdminPage() {
       setDeletingOrder(false);
     }
   };
+
+  const copyLicenseToken = (text: string, tokenKey: string) => {
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopiedKeyId(tokenKey);
+        setTimeout(() => setCopiedKeyId((prev) => (prev === tokenKey ? null : prev)), 1800);
+      })
+      .catch(() => {});
+  };
+
+  const showLicenseBanner = (type: 'success' | 'error', message: string) => {
+    setLicenseFeedback({ type, message });
+    setTimeout(() => setLicenseFeedback(null), 3500);
+  };
+
+  const getEffectiveTransferStats = (lic: LicenseRecord) => {
+    const sw = softwareList.find((s) => s.id === lic.softwareId);
+    const maxTransfers =
+      typeof lic.maxTransfersPerMonth === 'number'
+        ? lic.maxTransfersPerMonth
+        : typeof sw?.maxTransfersPerMonth === 'number'
+        ? sw.maxTransfersPerMonth
+        : 3;
+    const thirtyDaysMs = 30 * 86400000;
+    const windowStart = Number(lic.transferWindowStartMs || 0);
+    const used =
+      windowStart > 0 && Date.now() - windowStart < thirtyDaysMs
+        ? Math.max(0, Number(lic.transferCount || 0))
+        : 0;
+    return { maxTransfers, used };
+  };
+
+  const handleResetLicenseDevices = async (lic: LicenseRecord) => {
+    const docId = lic.id || lic.licenseKey;
+    setLicenseActionBusyId(docId);
+    try {
+      await updateDoc(doc(db, 'licenses', docId), {
+        boundDevices: [],
+        transferCount: 0,
+        transferWindowStartMs: Date.now(),
+        updatedAt: serverTimestamp(),
+      });
+      void invalidateServerLicenseCache(lic.licenseKey);
+      showLicenseBanner('success', `Devices & monthly transfer counter reset for ${lic.licenseKey}`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `licenses/${docId}`);
+    } finally {
+      setLicenseActionBusyId(null);
+    }
+  };
+
+  const handleExtendLicenseDays = async (lic: LicenseRecord, days: number) => {
+    const docId = lic.id || lic.licenseKey;
+    setLicenseActionBusyId(docId);
+    try {
+      const baseMs = Math.max(Date.now(), Number(lic.expiresAtMs || 0));
+      const nextExpiresAtMs = days === 0 ? 0 : Math.floor(baseMs + days * 86400000);
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'licenses', docId), {
+        expiresAtMs: nextExpiresAtMs,
+        updatedAt: serverTimestamp(),
+      });
+      if (lic.orderId && orders.some((o) => o.orderId === lic.orderId)) {
+        batch.update(doc(db, 'orders', lic.orderId), {
+          expiresAtMs: nextExpiresAtMs,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      void invalidateServerLicenseCache(lic.licenseKey);
+      showLicenseBanner(
+        'success',
+        days === 0
+          ? `${lic.licenseKey} upgraded to Lifetime`
+          : `${lic.licenseKey} extended by +${days} days`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `licenses/${docId}`);
+    } finally {
+      setLicenseActionBusyId(null);
+    }
+  };
+
+  const handleToggleLicenseStatus = async (lic: LicenseRecord, nextStatus: LicenseStatus) => {
+    const docId = lic.id || lic.licenseKey;
+    setLicenseActionBusyId(docId);
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'licenses', docId), {
+        status: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+      if (lic.orderId && orders.some((o) => o.orderId === lic.orderId)) {
+        batch.update(doc(db, 'orders', lic.orderId), {
+          status: nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      void invalidateServerLicenseCache(lic.licenseKey);
+      showLicenseBanner('success', `${lic.licenseKey} marked as ${nextStatus}`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `licenses/${docId}`);
+    } finally {
+      setLicenseActionBusyId(null);
+    }
+  };
+
+  const openEditLicenseModal = (lic: LicenseRecord) => {
+    const { maxTransfers } = getEffectiveTransferStats(lic);
+    const hasExpiry = Number(lic.expiresAtMs || 0) > 0;
+    const expiryDate = hasExpiry
+      ? new Date(Number(lic.expiresAtMs)).toISOString().slice(0, 10)
+      : new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+    setEditingLicense(lic);
+    setLicenseEditForm({
+      status: lic.status,
+      isLifetime: !hasExpiry,
+      expiryDate,
+      maxDevices: Math.max(1, Math.min(50, Math.floor(Number(lic.maxDevices || 1)))),
+      maxTransfersPerMonth: Math.max(0, Math.min(100, Math.floor(maxTransfers))),
+    });
+  };
+
+  const handleSaveLicenseEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingLicense) return;
+    const docId = editingLicense.id || editingLicense.licenseKey;
+    setSavingLicenseEdit(true);
+    try {
+      const parsedDateMs = licenseEditForm.isLifetime
+        ? 0
+        : new Date(`${licenseEditForm.expiryDate}T23:59:59`).getTime();
+      const nextExpiresAtMs =
+        !licenseEditForm.isLifetime && Number.isFinite(parsedDateMs) && parsedDateMs > 0
+          ? Math.floor(parsedDateMs)
+          : 0;
+      const nextMaxDevices = Math.max(
+        1,
+        Math.min(50, Math.floor(Number(licenseEditForm.maxDevices) || 1))
+      );
+      const nextMaxTransfers = Math.max(
+        0,
+        Math.min(100, Math.floor(Number(licenseEditForm.maxTransfersPerMonth) || 0))
+      );
+
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'licenses', docId), {
+        status: licenseEditForm.status,
+        expiresAtMs: nextExpiresAtMs,
+        maxDevices: nextMaxDevices,
+        maxTransfersPerMonth: nextMaxTransfers,
+        updatedAt: serverTimestamp(),
+      });
+      if (editingLicense.orderId && orders.some((o) => o.orderId === editingLicense.orderId)) {
+        batch.update(doc(db, 'orders', editingLicense.orderId), {
+          status: licenseEditForm.status,
+          expiresAtMs: nextExpiresAtMs,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      void invalidateServerLicenseCache(editingLicense.licenseKey);
+      showLicenseBanner('success', `Updated license ${editingLicense.licenseKey}`);
+      setEditingLicense(null);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `licenses/${docId}`);
+    } finally {
+      setSavingLicenseEdit(false);
+    }
+  };
+
+  const handleManualClearLicenseCache = async () => {
+    setClearingLicenseCache(true);
+    try {
+      await invalidateServerLicenseCache(undefined, true);
+      showLicenseBanner('success', 'Server 24h license cache cleared.');
+    } finally {
+      setClearingLicenseCache(false);
+    }
+  };
+
+  const licenseSummaryStats = useMemo(() => {
+    const now = Date.now();
+    let verified = 0;
+    let provisional = 0;
+    let expiredOrRevoked = 0;
+    for (const lic of licenses) {
+      const isExpired = Number(lic.expiresAtMs || 0) > 0 && Number(lic.expiresAtMs) <= now;
+      if (lic.status === 'revoked' || isExpired) expiredOrRevoked += 1;
+      else if (lic.status === 'verified') verified += 1;
+      else if (lic.status === 'provisional') provisional += 1;
+    }
+    return { total: licenses.length, verified, provisional, expiredOrRevoked };
+  }, [licenses]);
+
+  const filteredLicenses = useMemo(() => {
+    const now = Date.now();
+    const q = licenseSearch.trim().toLowerCase();
+    return licenses.filter((lic) => {
+      const isExpired = Number(lic.expiresAtMs || 0) > 0 && Number(lic.expiresAtMs) <= now;
+      if (licenseStatusFilter === 'expired') {
+        if (!isExpired) return false;
+      } else if (licenseStatusFilter !== 'all') {
+        if (lic.status !== licenseStatusFilter) return false;
+      }
+      if (!q) return true;
+      return (
+        lic.licenseKey.toLowerCase().includes(q) ||
+        (lic.softwareName || '').toLowerCase().includes(q) ||
+        (lic.softwareId || '').toLowerCase().includes(q) ||
+        (lic.orderId || '').toLowerCase().includes(q) ||
+        (lic.trxId || '').toLowerCase().includes(q) ||
+        (lic.senderPhone || '').toLowerCase().includes(q)
+      );
+    });
+  }, [licenses, licenseSearch, licenseStatusFilter]);
 
   const getValidityMeta = (ord: PaymentOrder, lic?: LicenseRecord) => {
     const expiresAtMs = lic?.expiresAtMs ?? ord.expiresAtMs ?? 0;
@@ -1781,7 +2062,17 @@ export function AdminPage() {
       {/* Workspace Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-zinc-900 rounded-xl border border-slate-200/70 dark:border-zinc-800 overflow-x-auto">
-          {(['software', 'payments', 'coupons', 'analytics', 'heroBanner', 'seoSettings'] as AdminTab[]).map((tab) => (
+          {(
+            [
+              'software',
+              'payments',
+              'coupons',
+              'analytics',
+              'heroBanner',
+              'seoSettings',
+              'licenses',
+            ] as AdminTab[]
+          ).map((tab) => (
             <button
               key={tab}
               type="button"
@@ -2743,6 +3034,548 @@ export function AdminPage() {
         </div>
       )}
 
+      {/* License Verify Management Tab */}
+      {activeTab === 'licenses' && (
+        <div className="space-y-6">
+          {/* Live Verify API Endpoint Banner */}
+          <div className="rounded-2xl border border-teal-200 dark:border-teal-900/50 bg-teal-50/60 dark:bg-teal-950/20 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2 text-teal-800 dark:text-teal-300 font-semibold text-sm">
+                <Server className="w-4 h-4 shrink-0" />
+                <span>License Verification Endpoint</span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-zinc-400">
+                Use this URL inside your desktop/mobile apps with <span className="font-mono">key</span>, <span className="font-mono">softwareId</span>, and <span className="font-mono">deviceId</span>. Responses stay cached in RAM for 24 hours and refresh instantly on any edit, revoke, or device reset.
+              </p>
+              <div className="pt-1 flex flex-wrap items-center gap-2">
+                <code className="px-3 py-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-teal-200 dark:border-teal-800/70 font-mono text-xs text-slate-800 dark:text-zinc-100 break-all">
+                  {`${window.location.origin}/api/license/verify`}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard
+                      .writeText(`${window.location.origin}/api/license/verify`)
+                      .then(() => {
+                        setCopiedVerifyUrl(true);
+                        setTimeout(() => setCopiedVerifyUrl(false), 1800);
+                      })
+                      .catch(() => {});
+                  }}
+                  className="h-8 px-3 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copiedVerifyUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedVerifyUrl ? 'Copied' : 'Copy URL'}</span>
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={clearingLicenseCache}
+              onClick={() => void handleManualClearLicenseCache()}
+              className="h-9 px-3.5 rounded-xl border border-teal-300 dark:border-teal-800 bg-white dark:bg-zinc-900 hover:bg-teal-50 dark:hover:bg-zinc-800 text-teal-800 dark:text-teal-300 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 self-start lg:self-center cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${clearingLicenseCache ? 'animate-spin' : ''}`} />
+              <span>{clearingLicenseCache ? 'Clearing...' : 'Refresh Cache'}</span>
+            </button>
+          </div>
+
+          {licenseFeedback && (
+            <div
+              className={`rounded-xl border px-4 py-3 text-xs font-medium flex items-center gap-2 ${
+                licenseFeedback.type === 'success'
+                  ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                  : 'border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+              }`}
+            >
+              {licenseFeedback.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0" />
+              )}
+              <span>{licenseFeedback.message}</span>
+            </div>
+          )}
+
+          {/* License Summary Stats */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 space-y-1">
+              <p className="text-xs text-slate-500 dark:text-zinc-400">Total Keys</p>
+              <p className="font-mono text-2xl font-bold text-slate-900 dark:text-zinc-50 tabular-nums">
+                {licenseSummaryStats.total}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 space-y-1">
+              <p className="text-xs text-emerald-700 dark:text-emerald-400">Active Verified</p>
+              <p className="font-mono text-2xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                {licenseSummaryStats.verified}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 space-y-1">
+              <p className="text-xs text-amber-700 dark:text-amber-400">Provisional</p>
+              <p className="font-mono text-2xl font-bold text-amber-700 dark:text-amber-400 tabular-nums">
+                {licenseSummaryStats.provisional}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 space-y-1">
+              <p className="text-xs text-red-600 dark:text-red-400">Expired / Revoked</p>
+              <p className="font-mono text-2xl font-bold text-red-600 dark:text-red-400 tabular-nums">
+                {licenseSummaryStats.expiredOrRevoked}
+              </p>
+            </div>
+          </div>
+
+          {/* Search & Status Filters */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={licenseSearch}
+                onChange={(e) => setLicenseSearch(e.target.value)}
+                placeholder="Search key, software ID, TrxID, order, phone..."
+                className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-zinc-100 placeholder:text-slate-400"
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'verified', label: 'Verified' },
+                  { id: 'provisional', label: 'Provisional' },
+                  { id: 'payment_required', label: 'Payment Req' },
+                  { id: 'expired', label: 'Expired' },
+                  { id: 'revoked', label: 'Revoked' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setLicenseStatusFilter(opt.id)}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap border cursor-pointer transition-colors ${
+                    licenseStatusFilter === opt.id
+                      ? 'bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-900 border-slate-900 dark:border-zinc-100'
+                      : 'bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-400 border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Licenses Table */}
+          <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse min-w-[920px]">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-950/60 text-[11px] font-semibold text-slate-500 dark:text-zinc-400 uppercase tracking-wide">
+                    <th className="py-3 px-4">License Key</th>
+                    <th className="py-3 px-4">Software &amp; ID</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4">Validity / Extend</th>
+                    <th className="py-3 px-4">Devices &amp; Transfers</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/80 text-xs">
+                  {filteredLicenses.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-12 px-4 text-center text-slate-500 dark:text-zinc-400">
+                        No license keys match your filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredLicenses.map((lic) => {
+                      const docId = lic.id || lic.licenseKey;
+                      const isBusy = licenseActionBusyId === docId;
+                      const expiresAtMs = Number(lic.expiresAtMs || 0);
+                      const isExpired = expiresAtMs > 0 && expiresAtMs <= Date.now();
+                      const daysLeft =
+                        expiresAtMs > 0
+                          ? Math.ceil((expiresAtMs - Date.now()) / 86400000)
+                          : null;
+                      const boundCount = Array.isArray(lic.boundDevices)
+                        ? lic.boundDevices.length
+                        : 0;
+                      const maxDevices = Math.max(1, Number(lic.maxDevices || 1));
+                      const { maxTransfers, used: usedTransfers } = getEffectiveTransferStats(lic);
+                      const linkedOrder = orders.find((o) => o.orderId === lic.orderId);
+
+                      return (
+                        <tr
+                          key={docId}
+                          className="hover:bg-slate-50/60 dark:hover:bg-zinc-800/30 transition-colors"
+                        >
+                          <td className="py-3.5 px-4 align-top">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-bold text-slate-900 dark:text-zinc-100 select-all">
+                                {lic.licenseKey}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => copyLicenseToken(lic.licenseKey, `key-${docId}`)}
+                                title="Copy License Key"
+                                className="p-1 rounded-md text-slate-400 hover:text-teal-700 dark:hover:text-teal-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                              >
+                                {copiedKeyId === `key-${docId}` ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                            <div className="mt-1 text-[11px] text-slate-500 dark:text-zinc-400 space-y-0.5">
+                              {linkedOrder?.customerName && (
+                                <p className="truncate max-w-[200px]">{linkedOrder.customerName}</p>
+                              )}
+                              <p className="font-mono">Trx: {lic.trxId}</p>
+                            </div>
+                          </td>
+
+                          <td className="py-3.5 px-4 align-top">
+                            <p className="font-semibold text-slate-900 dark:text-zinc-100">
+                              {lic.softwareName}
+                            </p>
+                            <div className="mt-1 flex items-center gap-1.5">
+                              <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
+                                {lic.softwareId}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => copyLicenseToken(lic.softwareId, `sw-${docId}`)}
+                                title="Copy Software ID"
+                                className="p-1 rounded-md text-slate-400 hover:text-teal-700 dark:hover:text-teal-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                              >
+                                {copiedKeyId === `sw-${docId}` ? (
+                                  <Check className="w-3 h-3 text-emerald-600" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                              </button>
+                            </div>
+                            {lic.planName && (
+                              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-zinc-400">
+                                {lic.planName}
+                              </p>
+                            )}
+                          </td>
+
+                          <td className="py-3.5 px-4 align-top">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold ${
+                                lic.status === 'revoked'
+                                  ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                                  : isExpired
+                                  ? 'bg-orange-100 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300'
+                                  : lic.status === 'verified'
+                                  ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                  : lic.status === 'provisional'
+                                  ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                                  : 'bg-slate-200 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300'
+                              }`}
+                            >
+                              {lic.status === 'revoked'
+                                ? 'Revoked'
+                                : isExpired
+                                ? 'Expired'
+                                : lic.status === 'verified'
+                                ? 'Verified'
+                                : lic.status === 'provisional'
+                                ? 'Provisional'
+                                : 'Payment Req'}
+                            </span>
+                          </td>
+
+                          <td className="py-3.5 px-4 align-top">
+                            <div className="space-y-1">
+                              <p className="font-medium text-slate-800 dark:text-zinc-200 flex items-center gap-1.5">
+                                <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                                <span>
+                                  {expiresAtMs === 0
+                                    ? 'Lifetime'
+                                    : new Date(expiresAtMs).toLocaleDateString(undefined, {
+                                        year: 'numeric',
+                                        month: 'short',
+                                        day: 'numeric',
+                                      })}
+                                </span>
+                              </p>
+                              <p
+                                className={`text-[11px] font-mono ${
+                                  expiresAtMs === 0
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : isExpired
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : daysLeft !== null && daysLeft <= 7
+                                    ? 'text-amber-700 dark:text-amber-400'
+                                    : 'text-slate-500 dark:text-zinc-400'
+                                }`}
+                              >
+                                {expiresAtMs === 0
+                                  ? 'No expiry'
+                                  : isExpired
+                                  ? `Expired ${Math.abs(daysLeft || 0)}d ago`
+                                  : `${daysLeft}d left`}
+                              </p>
+                              {expiresAtMs > 0 && (
+                                <div className="flex items-center gap-1 pt-0.5">
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleExtendLicenseDays(lic, 30)}
+                                    className="px-2 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 hover:bg-teal-100 dark:hover:bg-teal-950/60 text-slate-700 dark:text-zinc-300 hover:text-teal-800 dark:hover:text-teal-300 text-[10px] font-semibold cursor-pointer disabled:opacity-50"
+                                  >
+                                    +30d
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleExtendLicenseDays(lic, 365)}
+                                    className="px-2 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 hover:bg-teal-100 dark:hover:bg-teal-950/60 text-slate-700 dark:text-zinc-300 hover:text-teal-800 dark:hover:text-teal-300 text-[10px] font-semibold cursor-pointer disabled:opacity-50"
+                                  >
+                                    +1y
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="py-3.5 px-4 align-top">
+                            <div className="space-y-1">
+                              <p className="font-mono text-slate-800 dark:text-zinc-200 flex items-center gap-1.5">
+                                <Laptop className="w-3.5 h-3.5 text-slate-400" />
+                                <span>
+                                  {boundCount}/{maxDevices} devices
+                                </span>
+                              </p>
+                              <p className="font-mono text-[11px] text-slate-500 dark:text-zinc-400">
+                                Shifts (30d): {usedTransfers}/{maxTransfers}
+                              </p>
+                              <button
+                                type="button"
+                                disabled={isBusy || (boundCount === 0 && usedTransfers === 0)}
+                                onClick={() => void handleResetLicenseDevices(lic)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 dark:border-zinc-700 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-slate-700 dark:text-zinc-300 hover:text-amber-800 dark:hover:text-amber-300 text-[10px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Reset Devices</span>
+                              </button>
+                            </div>
+                          </td>
+
+                          <td className="py-3.5 px-4 align-top text-right">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              {lic.status !== 'verified' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleToggleLicenseStatus(lic, 'verified')}
+                                  className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <ShieldCheck className="w-3.5 h-3.5" />
+                                  <span>Verify</span>
+                                </button>
+                              )}
+                              {lic.status !== 'revoked' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleToggleLicenseStatus(lic, 'revoked')}
+                                  className="h-8 px-2.5 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 hover:bg-red-100 text-red-700 dark:text-red-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                  <span>Revoke</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => openEditLicenseModal(lic)}
+                                className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>Edit</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit License Modal */}
+      {editingLicense && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-zinc-800">
+              <div className="min-w-0">
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-zinc-50">
+                  Manage License
+                </h3>
+                <p className="font-mono text-xs text-teal-700 dark:text-teal-400 truncate">
+                  {editingLicense.licenseKey}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingLicense(null)}
+                className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveLicenseEdit} className="p-6 space-y-4">
+              <div>
+                <label className="text-xs font-medium text-slate-600 dark:text-zinc-400">
+                  Status
+                </label>
+                <select
+                  value={licenseEditForm.status}
+                  onChange={(e) =>
+                    setLicenseEditForm({
+                      ...licenseEditForm,
+                      status: e.target.value as LicenseStatus,
+                    })
+                  }
+                  className="mt-1 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-sm"
+                >
+                  <option value="verified">Verified (Active)</option>
+                  <option value="provisional">Provisional</option>
+                  <option value="payment_required">Payment Required</option>
+                  <option value="revoked">Revoked (Blocked)</option>
+                </select>
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 p-3.5">
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-zinc-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={licenseEditForm.isLifetime}
+                    onChange={(e) =>
+                      setLicenseEditForm({ ...licenseEditForm, isLifetime: e.target.checked })
+                    }
+                    className="rounded border-slate-300 text-teal-700"
+                  />
+                  <span>Lifetime (No Expiry)</span>
+                </label>
+
+                {!licenseEditForm.isLifetime && (
+                  <div className="space-y-2 pt-1">
+                    <input
+                      type="date"
+                      required
+                      value={licenseEditForm.expiryDate}
+                      onChange={(e) =>
+                        setLicenseEditForm({ ...licenseEditForm, expiryDate: e.target.value })
+                      }
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-sm font-mono"
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      {[30, 90, 365].map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => {
+                            const curr = new Date(`${licenseEditForm.expiryDate}T00:00:00`).getTime();
+                            const base = Number.isFinite(curr) && curr > Date.now() ? curr : Date.now();
+                            const nextStr = new Date(base + d * 86400000).toISOString().slice(0, 10);
+                            setLicenseEditForm({ ...licenseEditForm, expiryDate: nextStr });
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-[11px] font-semibold text-slate-700 dark:text-zinc-300 hover:bg-teal-50 dark:hover:bg-teal-950/40 cursor-pointer"
+                        >
+                          +{d}d
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-zinc-400">
+                    Max Devices
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="50"
+                    value={licenseEditForm.maxDevices}
+                    onChange={(e) =>
+                      setLicenseEditForm({
+                        ...licenseEditForm,
+                        maxDevices: Number(e.target.value),
+                      })
+                    }
+                    className="mt-1 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-zinc-400">
+                    Transfers / 30d
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value={licenseEditForm.maxTransfersPerMonth}
+                    onChange={(e) =>
+                      setLicenseEditForm({
+                        ...licenseEditForm,
+                        maxTransfersPerMonth: Number(e.target.value),
+                      })
+                    }
+                    className="mt-1 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-sm font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const target = editingLicense;
+                    await handleResetLicenseDevices(target);
+                    setEditingLicense(null);
+                  }}
+                  className="h-10 px-3.5 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset Devices</span>
+                </button>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingLicense(null)}
+                    className="h-10 px-4 rounded-xl border border-slate-200 dark:border-zinc-700 text-xs font-semibold text-slate-700 dark:text-zinc-300 cursor-pointer"
+                  >
+                    {t.admin.cancel}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingLicenseEdit}
+                    className="h-10 px-5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    {savingLicenseEdit ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Software Add/Edit Modal */}
       {showSoftwareModal && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-4 lg:p-6">
@@ -2926,7 +3759,7 @@ export function AdminPage() {
                     </select>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-3 gap-2">
                     <div>
                       <label className="text-xs font-medium text-slate-600 dark:text-zinc-400">
                         Grace (Hrs)
@@ -2959,6 +3792,27 @@ export function AdminPage() {
                           setSoftwareForm({
                             ...softwareForm,
                             maxDevices: Number(e.target.value),
+                          })
+                        }
+                        className="mt-1 w-full h-10 px-2.5 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        className="text-xs font-medium text-slate-600 dark:text-zinc-400"
+                        title="Max device transfers allowed per rolling 30 days"
+                      >
+                        Shifts / 30d
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        value={softwareForm.maxTransfersPerMonth}
+                        onChange={(e) =>
+                          setSoftwareForm({
+                            ...softwareForm,
+                            maxTransfersPerMonth: Number(e.target.value),
                           })
                         }
                         className="mt-1 w-full h-10 px-2.5 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-xs font-mono"

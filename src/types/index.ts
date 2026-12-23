@@ -50,6 +50,7 @@ export interface SoftwareItem {
   generateLicenseKey?: boolean;
   gracePeriodHours?: number;
   maxDevices?: number;
+  maxTransfersPerMonth?: number;
   downloadsCount: number;
   status: SoftwareStatus;
   featured: boolean;
@@ -139,6 +140,10 @@ export interface LicenseRecord {
   expiresAtMs: number;
   maxDevices: number;
   boundDevices: string[];
+  maxTransfersPerMonth?: number;
+  transferCount?: number;
+  transferWindowStartMs?: number;
+  lastTransferredAtMs?: number;
   resubmittedTrxId?: string;
   resubmittedPhone?: string;
   resubmittedPaymentMethod?: PaymentMethod;

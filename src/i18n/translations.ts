@@ -162,6 +162,7 @@ export interface Translations {
       analytics: string;
       heroBanner: string;
       seoSettings: string;
+      licenses: string;
     };
     heroBannerTitle: string;
     heroBannerSubtitle: string;
@@ -398,6 +399,7 @@ export const translations: Record<Language, Translations> = {
         analytics: 'Download Analytics',
         heroBanner: 'Hero Banner',
         seoSettings: 'SEO & Contact',
+        licenses: 'License Verify',
       },
       heroBannerTitle: 'Hero Showcase Image',
       heroBannerSubtitle: 'Customize the main visual showcase displayed on the home page.',
@@ -665,6 +667,7 @@ export const translations: Record<Language, Translations> = {
         analytics: 'ডাউনলোড অ্যানালিটিক্স',
         heroBanner: 'হিরো ব্যানার',
         seoSettings: 'SEO ও যোগাযোগ',
+        licenses: 'লাইসেন্স ভেরিফাই',
       },
       heroBannerTitle: 'হোমপেজ হিরো ব্যানার ইমেজ',
       heroBannerSubtitle: 'হোমপেজের মূল হিরো সেকশনে প্রদর্শিত ব্যানার ইমেজ পরিবর্তন করুন।',
@@ -932,6 +935,7 @@ export const translations: Record<Language, Translations> = {
         analytics: 'डाउनलोड एनालिटिक्स',
         heroBanner: 'हीरो बैनर',
         seoSettings: 'SEO और संपर्क',
+        licenses: 'लाइसेंस वेरिफाई',
       },
       heroBannerTitle: 'होमपेज हीरो बैनर इमेज',
       heroBannerSubtitle: 'होमपेज के मुख्य हीरो सेक्शन में दिखने वाली बैनर इमेज बदलें।',

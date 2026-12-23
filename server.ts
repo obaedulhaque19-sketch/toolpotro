@@ -52,6 +52,7 @@ interface PublicSoftwareMeta {
   thumbnailUrl: string;
   licenseGroupId: string;
   price: number;
+  maxTransfersPerMonth?: number;
   downloadsCount: number;
 }
 
@@ -111,6 +112,22 @@ async function fetchPublicSoftwareMeta(softwareId: string): Promise<PublicSoftwa
       thumbnailUrl: fields.thumbnailUrl?.stringValue || '',
       licenseGroupId: fields.licenseGroupId?.stringValue?.trim() || '',
       price: Number(fields.price?.doubleValue ?? fields.price?.integerValue ?? 0),
+      maxTransfersPerMonth:
+        fields.maxTransfersPerMonth !== undefined
+          ? Math.max(
+              0,
+              Math.min(
+                100,
+                Math.floor(
+                  Number(
+                    fields.maxTransfersPerMonth.integerValue ??
+                      fields.maxTransfersPerMonth.doubleValue ??
+                      3
+                  )
+                )
+              )
+            )
+          : undefined,
       downloadsCount: Number(
         fields.downloadsCount?.integerValue ?? fields.downloadsCount?.doubleValue ?? 0
       ),
@@ -734,10 +751,90 @@ interface FirestoreLicenseDoc {
   expiresAtMs: number;
   maxDevices: number;
   boundDevices: string[];
+  maxTransfersPerMonth?: number;
+  transferCount: number;
+  transferWindowStartMs: number;
+  lastTransferredAtMs: number;
 }
 
-async function fetchLicenseDoc(licenseKey: string): Promise<FirestoreLicenseDoc | null> {
+// ---------------------------------------------------------------------------
+// 24-Hour Lazy Server RAM Cache for License Verification
+// (Zero idle reads; evicted immediately on transfer, promotion, or admin edit)
+// ---------------------------------------------------------------------------
+const LICENSE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const LICENSE_CACHE_MAX_ENTRIES = 5000;
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+const DEFAULT_MAX_TRANSFERS_PER_MONTH = 3;
+
+const licenseDocCache = new Map<string, { expiresAtMs: number; doc: FirestoreLicenseDoc }>();
+
+function getCachedLicenseDoc(licenseKey: string): FirestoreLicenseDoc | null {
+  const key = licenseKey.toUpperCase().trim();
+  const entry = licenseDocCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAtMs) {
+    licenseDocCache.delete(key);
+    return null;
+  }
+  return entry.doc;
+}
+
+function setCachedLicenseDoc(doc: FirestoreLicenseDoc) {
+  const key = doc.licenseKey.toUpperCase().trim();
+  if (!key) return;
+  if (licenseDocCache.size >= LICENSE_CACHE_MAX_ENTRIES && !licenseDocCache.has(key)) {
+    const oldestKey = licenseDocCache.keys().next().value;
+    if (oldestKey) licenseDocCache.delete(oldestKey);
+  }
+  licenseDocCache.set(key, {
+    expiresAtMs: Date.now() + LICENSE_CACHE_TTL_MS,
+    doc: {
+      ...doc,
+      boundDevices: [...doc.boundDevices],
+    },
+  });
+}
+
+function invalidateLicenseCache(licenseKey?: string) {
+  if (!licenseKey) {
+    licenseDocCache.clear();
+    return;
+  }
+  licenseDocCache.delete(licenseKey.toUpperCase().trim());
+}
+
+const licenseLockQueues = new Map<string, Promise<void>>();
+async function withLicenseLock<T>(licenseKey: string, fn: () => Promise<T>): Promise<T> {
+  const key = licenseKey.toUpperCase().trim() || '__empty__';
+  const prev = licenseLockQueues.get(key) || Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((res) => {
+    release = res;
+  });
+  const chain = prev.then(() => gate);
+  licenseLockQueues.set(key, chain);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (licenseLockQueues.get(key) === chain) {
+      licenseLockQueues.delete(key);
+    }
+  }
+}
+
+async function fetchLicenseDoc(
+  licenseKey: string,
+  options?: { bypassCache?: boolean }
+): Promise<FirestoreLicenseDoc | null> {
   if (!/^[A-Z0-9-]{8,64}$/.test(licenseKey)) return null;
+
+  if (!options?.bypassCache) {
+    const cached = getCachedLicenseDoc(licenseKey);
+    if (cached) return cached;
+  }
+
   const cfg = getFirebasePublicConfig();
   if (!cfg.apiKey || !cfg.projectId) return null;
 
@@ -773,7 +870,7 @@ async function fetchLicenseDoc(licenseKey: string): Promise<FirestoreLicenseDoc 
     const resubMethodRaw = f.resubmittedPaymentMethod?.stringValue;
 
     const pricingSourceRaw = f.pricingSource?.stringValue;
-    return {
+    const parsedDoc: FirestoreLicenseDoc = {
       licenseKey: f.licenseKey?.stringValue || licenseKey,
       orderId: f.orderId?.stringValue || '',
       softwareId: f.softwareId?.stringValue || '',
@@ -815,9 +912,69 @@ async function fetchLicenseDoc(licenseKey: string): Promise<FirestoreLicenseDoc 
       boundDevices: (f.boundDevices?.arrayValue?.values || [])
         .map((v) => v.stringValue || '')
         .filter(Boolean),
+      maxTransfersPerMonth:
+        f.maxTransfersPerMonth !== undefined
+          ? Math.max(0, Math.min(100, Math.floor(Number(f.maxTransfersPerMonth.integerValue ?? f.maxTransfersPerMonth.doubleValue ?? DEFAULT_MAX_TRANSFERS_PER_MONTH))))
+          : undefined,
+      transferCount: Math.max(0, Math.floor(Number(f.transferCount?.integerValue ?? 0))),
+      transferWindowStartMs: Math.max(0, Math.floor(Number(f.transferWindowStartMs?.integerValue ?? 0))),
+      lastTransferredAtMs: Math.max(0, Math.floor(Number(f.lastTransferredAtMs?.integerValue ?? 0))),
     };
+
+    setCachedLicenseDoc(parsedDoc);
+    return parsedDoc;
   } catch {
     return null;
+  }
+}
+
+async function updateLicenseDevicesViaServiceAccount(params: {
+  licenseKey: string;
+  boundDevices: string[];
+  transferCount: number;
+  transferWindowStartMs: number;
+  lastTransferredAtMs: number;
+}): Promise<boolean> {
+  const token = await getFirebaseAdminAccessToken();
+  if (!token) return false;
+  const cfg = getFirebasePublicConfig();
+  if (!cfg.projectId) return false;
+
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    cfg.projectId
+  )}/databases/${encodeURIComponent(cfg.databaseId)}/documents`;
+  const nowIso = new Date().toISOString();
+
+  try {
+    const resp = await fetch(
+      `${baseUrl}/licenses/${encodeURIComponent(
+        params.licenseKey
+      )}?updateMask.fieldPaths=boundDevices&updateMask.fieldPaths=transferCount&updateMask.fieldPaths=transferWindowStartMs&updateMask.fieldPaths=lastTransferredAtMs&updateMask.fieldPaths=updatedAt`,
+      {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          fields: {
+            boundDevices: {
+              arrayValue: {
+                values: params.boundDevices.map((d) => ({ stringValue: d })),
+              },
+            },
+            transferCount: { integerValue: String(params.transferCount) },
+            transferWindowStartMs: { integerValue: String(params.transferWindowStartMs) },
+            lastTransferredAtMs: { integerValue: String(params.lastTransferredAtMs) },
+            updatedAt: { timestampValue: nowIso },
+          },
+        }),
+        signal: AbortSignal.timeout(4000),
+      }
+    );
+    return resp.ok;
+  } catch {
+    return false;
   }
 }
 
@@ -1004,6 +1161,7 @@ interface FirestoreSoftwarePricingDoc {
   plans: FirestorePlanRecord[];
   gracePeriodHours?: number;
   maxDevices: number;
+  maxTransfersPerMonth: number;
 }
 
 interface FirestoreCouponDoc {
@@ -1096,6 +1254,10 @@ async function fetchSoftwareDocFresh(softwareId: string): Promise<FirestoreSoftw
       plans,
       gracePeriodHours,
       maxDevices: Math.max(1, Math.min(50, Math.floor(readNum(f.maxDevices, 1)))),
+      maxTransfersPerMonth:
+        f.maxTransfersPerMonth !== undefined
+          ? Math.max(0, Math.min(100, Math.floor(readNum(f.maxTransfersPerMonth, DEFAULT_MAX_TRANSFERS_PER_MONTH))))
+          : DEFAULT_MAX_TRANSFERS_PER_MONTH,
     };
   } catch {
     return null;
@@ -1615,6 +1777,8 @@ async function promoteLicenseViaServiceAccount(licenseKey: string, orderId: stri
       }
     ).catch(() => {});
   }
+
+  invalidateLicenseCache(licenseKey);
 }
 
 function timingSafeEqualString(a: string, b: string): boolean {
@@ -2079,6 +2243,9 @@ async function startServer() {
           expiresAtMs: { integerValue: String(expiresAtMs) },
           maxDevices: { integerValue: String(sw.maxDevices) },
           boundDevices: { arrayValue: {} },
+          maxTransfersPerMonth: { integerValue: String(sw.maxTransfersPerMonth) },
+          transferCount: { integerValue: '0' },
+          transferWindowStartMs: { integerValue: String(nowMs) },
         };
         if (appliedCoupon) {
           licenseFields.couponCode = { stringValue: appliedCoupon.code };
@@ -2363,6 +2530,25 @@ async function startServer() {
       .end();
   });
 
+  // Admin-only instant cache invalidation after license/software edits, revokes, or device resets
+  app.post(
+    '/api/license/cache-invalidate',
+    adminApiLimiter,
+    requireAdminMiddleware,
+    express.json({ limit: '8kb' }),
+    (req, res) => {
+      const clearAll = req.body?.clearAll === true;
+      const licenseKey = String(req.body?.licenseKey || '').trim().toUpperCase();
+      if (clearAll) {
+        invalidateLicenseCache();
+        softwareMetaCache.clear();
+      } else if (licenseKey) {
+        invalidateLicenseCache(licenseKey);
+      }
+      res.json({ ok: true, cachedCount: licenseDocCache.size });
+    }
+  );
+
   const handleLicenseVerify = async (req: express.Request, res: express.Response) => {
     res.set('Access-Control-Allow-Origin', '*');
     const rawKey = String(req.query.key || req.body?.key || '')
@@ -2370,10 +2556,14 @@ async function startServer() {
       .toUpperCase();
     const deviceId = String(req.query.deviceId || req.body?.deviceId || '')
       .trim()
+      .replace(/[^a-zA-Z0-9._:@-]/g, '')
       .slice(0, 120);
     const requestedSoftwareId = String(req.query.softwareId || req.body?.softwareId || '')
       .trim()
       .slice(0, 128);
+    const requestTransfer =
+      req.body?.transfer === true ||
+      String(req.query.transfer || '').toLowerCase() === 'true';
 
     const origin = resolveRequestOrigin(req) || 'https://toolpotro.onrender.com';
 
@@ -2395,11 +2585,9 @@ async function startServer() {
     }
 
     let licenseGroupId = '';
+    const sourceMeta = lic.softwareId ? await fetchPublicSoftwareMeta(lic.softwareId) : null;
     if (requestedSoftwareId && requestedSoftwareId !== lic.softwareId) {
-      const [sourceMeta, targetMeta] = await Promise.all([
-        fetchPublicSoftwareMeta(lic.softwareId),
-        fetchPublicSoftwareMeta(requestedSoftwareId),
-      ]);
+      const targetMeta = await fetchPublicSoftwareMeta(requestedSoftwareId);
       const sameGroup =
         Boolean(sourceMeta?.licenseGroupId) &&
         sourceMeta?.licenseGroupId === targetMeta?.licenseGroupId;
@@ -2413,10 +2601,16 @@ async function startServer() {
         });
       }
       licenseGroupId = sourceMeta?.licenseGroupId || '';
-    } else if (lic.softwareId) {
-      const sourceMeta = await fetchPublicSoftwareMeta(lic.softwareId);
+    } else {
       licenseGroupId = sourceMeta?.licenseGroupId || '';
     }
+
+    const maxTransfersPerMonth =
+      typeof lic.maxTransfersPerMonth === 'number'
+        ? lic.maxTransfersPerMonth
+        : typeof sourceMeta?.maxTransfersPerMonth === 'number'
+        ? sourceMeta.maxTransfersPerMonth
+        : DEFAULT_MAX_TRANSFERS_PER_MONTH;
 
     const fixUrl = `${origin}/license?key=${encodeURIComponent(rawKey)}`;
     const buyUrl = `${origin}/software/${encodeURIComponent(lic.softwareId)}?buy=license`;
@@ -2553,22 +2747,143 @@ async function startServer() {
       });
     }
 
-    if (
-      deviceId &&
-      lic.boundDevices.length >= lic.maxDevices &&
-      !lic.boundDevices.includes(deviceId)
-    ) {
-      return res.json({
-        valid: false,
-        status: 'device_limit_reached',
-        softwareId: lic.softwareId,
-        softwareName: lic.softwareName,
-        planName: lic.planName,
-        maxDevices: lic.maxDevices,
-        fixUrl,
-        buyUrl,
-        message: `Device limit reached (${lic.maxDevices} device allowed).`,
+    // Automatic device lock + rolling 30-day device transfer check
+    let activeBoundDevices = lic.boundDevices;
+    let windowStartMs = lic.transferWindowStartMs || now;
+    let usedTransfers = lic.transferCount || 0;
+    if (now - windowStartMs >= THIRTY_DAYS_MS) {
+      windowStartMs = now;
+      usedTransfers = 0;
+    }
+    let transfersRemaining = Math.max(0, maxTransfersPerMonth - usedTransfers);
+
+    if (deviceId && !activeBoundDevices.includes(deviceId)) {
+      const deviceResult = await withLicenseLock(rawKey, async () => {
+        const fresh = (await fetchLicenseDoc(rawKey)) || lic;
+        const currDevices = [...fresh.boundDevices];
+        if (currDevices.includes(deviceId)) {
+          return {
+            ok: true as const,
+            boundDevices: currDevices,
+            usedTransfers: fresh.transferCount || 0,
+            windowStartMs: fresh.transferWindowStartMs || now,
+          };
+        }
+
+        let wStart = fresh.transferWindowStartMs || now;
+        let tCount = fresh.transferCount || 0;
+        if (now - wStart >= THIRTY_DAYS_MS) {
+          wStart = now;
+          tCount = 0;
+        }
+        const remaining = Math.max(0, maxTransfersPerMonth - tCount);
+
+        if (currDevices.length < fresh.maxDevices) {
+          const nextDevices = [...currDevices, deviceId];
+          const updated = await updateLicenseDevicesViaServiceAccount({
+            licenseKey: rawKey,
+            boundDevices: nextDevices,
+            transferCount: tCount,
+            transferWindowStartMs: wStart,
+            lastTransferredAtMs: fresh.lastTransferredAtMs || 0,
+          });
+          const nextDoc: FirestoreLicenseDoc = {
+            ...fresh,
+            status: effectiveStatus,
+            boundDevices: nextDevices,
+            transferCount: tCount,
+            transferWindowStartMs: wStart,
+          };
+          if (updated) {
+            setCachedLicenseDoc(nextDoc);
+          }
+          return {
+            ok: true as const,
+            boundDevices: nextDevices,
+            usedTransfers: tCount,
+            windowStartMs: wStart,
+          };
+        }
+
+        // Device limit reached — check if transfer is allowed and requested
+        if (remaining <= 0) {
+          return {
+            ok: false as const,
+            status: 'transfer_limit_reached' as const,
+            transfersRemaining: 0,
+            message:
+              maxTransfersPerMonth === 0
+                ? `Device limit reached (${fresh.maxDevices} device allowed). Transfers are disabled for this license.`
+                : `Monthly device transfer limit reached (${maxTransfersPerMonth}/30 days). Contact support to reset devices.`,
+          };
+        }
+
+        if (!requestTransfer) {
+          return {
+            ok: false as const,
+            status: 'device_already_active' as const,
+            transfersRemaining: remaining,
+            message: `This license key is already active on another device (${currDevices.length}/${fresh.maxDevices}). Confirm to deactivate the previous device and move it here (${remaining} transfer${remaining === 1 ? '' : 's'} left this month).`,
+          };
+        }
+
+        // Perform safe atomic-locked transfer (drop oldest bound device, add new deviceId)
+        const nextDevices = [...currDevices.slice(Math.max(0, currDevices.length - fresh.maxDevices + 1)), deviceId];
+        const nextCount = tCount + 1;
+        const saved = await updateLicenseDevicesViaServiceAccount({
+          licenseKey: rawKey,
+          boundDevices: nextDevices,
+          transferCount: nextCount,
+          transferWindowStartMs: wStart,
+          lastTransferredAtMs: now,
+        });
+        if (!saved) {
+          return {
+            ok: false as const,
+            status: 'transfer_unavailable' as const,
+            transfersRemaining: remaining,
+            message: 'Could not transfer license right now. Please try again shortly.',
+          };
+        }
+
+        setCachedLicenseDoc({
+          ...fresh,
+          status: effectiveStatus,
+          boundDevices: nextDevices,
+          transferCount: nextCount,
+          transferWindowStartMs: wStart,
+          lastTransferredAtMs: now,
+        });
+
+        return {
+          ok: true as const,
+          boundDevices: nextDevices,
+          usedTransfers: nextCount,
+          windowStartMs: wStart,
+        };
       });
+
+      if (!deviceResult.ok) {
+        return res.json({
+          valid: false,
+          status: deviceResult.status,
+          canTransfer: deviceResult.status === 'device_already_active',
+          softwareId: lic.softwareId,
+          softwareName: lic.softwareName,
+          planName: lic.planName,
+          maxDevices: lic.maxDevices,
+          maxTransfersPerMonth,
+          transfersRemaining: deviceResult.transfersRemaining,
+          fixUrl,
+          buyUrl,
+          message: deviceResult.message,
+        });
+      }
+
+      activeBoundDevices = deviceResult.boundDevices;
+      usedTransfers = deviceResult.usedTransfers;
+      windowStartMs = deviceResult.windowStartMs;
+      transfersRemaining = Math.max(0, maxTransfersPerMonth - usedTransfers);
     }
 
     return res.json({
@@ -2581,6 +2896,9 @@ async function startServer() {
       expiresAtMs: lic.expiresAtMs,
       graceUntilMs: lic.graceUntilMs,
       maxDevices: lic.maxDevices,
+      activeDevices: activeBoundDevices.length,
+      maxTransfersPerMonth,
+      transfersRemaining,
       fixUrl,
       buyUrl,
     });

@@ -54,7 +54,7 @@ service cloud.firestore {
         'fileType', 'version', 'fileSize', 'downloadUrl', 'thumbnailUrl',
         'screenshots', 'installGuide', 'guideVideos', 'linkedSoftwareIds', 'licenseGroupId',
         'price', 'pricingMode', 'currency',
-        'plans', 'generateLicenseKey', 'gracePeriodHours', 'maxDevices',
+        'plans', 'generateLicenseKey', 'gracePeriodHours', 'maxDevices', 'maxTransfersPerMonth',
         'downloadsCount', 'status', 'featured', 'createdAt', 'updatedAt'
       ]) &&
       data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
@@ -100,6 +100,7 @@ service cloud.firestore {
       (!('generateLicenseKey' in data) || data.generateLicenseKey is bool) &&
       (!('gracePeriodHours' in data) || ((data.gracePeriodHours is int || data.gracePeriodHours is float) && data.gracePeriodHours >= 0 && data.gracePeriodHours <= 168)) &&
       (!('maxDevices' in data) || (data.maxDevices is int && data.maxDevices >= 1 && data.maxDevices <= 50)) &&
+      (!('maxTransfersPerMonth' in data) || (data.maxTransfersPerMonth is int && data.maxTransfersPerMonth >= 0 && data.maxTransfersPerMonth <= 100)) &&
       data.downloadsCount is int && data.downloadsCount >= 0 &&
       data.status in ['active', 'archived'] &&
       data.featured is bool &&
@@ -196,6 +197,7 @@ service cloud.firestore {
         'durationDays', 'currency', 'amount', 'originalAmount', 'discountAmount',
         'couponCode', 'pricingSource', 'paymentMethod', 'senderPhone', 'trxId',
         'status', 'graceUntilMs', 'expiresAtMs', 'maxDevices', 'boundDevices',
+        'maxTransfersPerMonth', 'transferCount', 'transferWindowStartMs', 'lastTransferredAtMs',
         'resubmittedTrxId', 'resubmittedPhone', 'resubmittedPaymentMethod', 'resubmittedAtMs',
         'createdAt', 'updatedAt'
       ]) &&
@@ -221,6 +223,10 @@ service cloud.firestore {
       data.maxDevices is int && data.maxDevices >= 1 && data.maxDevices <= 50 &&
       data.boundDevices is list && data.boundDevices.size() <= 50 &&
       (data.boundDevices.size() == 0 || data.boundDevices[0] is string) &&
+      (!('maxTransfersPerMonth' in data) || (data.maxTransfersPerMonth is int && data.maxTransfersPerMonth >= 0 && data.maxTransfersPerMonth <= 100)) &&
+      (!('transferCount' in data) || (data.transferCount is int && data.transferCount >= 0 && data.transferCount <= 1000)) &&
+      (!('transferWindowStartMs' in data) || (data.transferWindowStartMs is int && data.transferWindowStartMs >= 0)) &&
+      (!('lastTransferredAtMs' in data) || (data.lastTransferredAtMs is int && data.lastTransferredAtMs >= 0)) &&
       (!('resubmittedTrxId' in data) || (data.resubmittedTrxId is string && data.resubmittedTrxId.size() <= 60)) &&
       (!('resubmittedPhone' in data) || (data.resubmittedPhone is string && data.resubmittedPhone.size() <= 30)) &&
       (!('resubmittedPaymentMethod' in data) || data.resubmittedPaymentMethod in ['bkash', 'nagad', 'free']) &&
