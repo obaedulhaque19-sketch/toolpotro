@@ -1138,7 +1138,7 @@ export function AdminPage() {
           downloadsCount: existingItem?.downloadsCount ?? 0,
           status: existingItem?.status ?? 'active',
           featured: Boolean(softwareForm.featured),
-          createdAt: existingItem?.createdAt || serverTimestamp(),
+          createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
 

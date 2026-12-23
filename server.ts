@@ -2542,6 +2542,7 @@ async function startServer() {
       if (clearAll) {
         invalidateLicenseCache();
         softwareMetaCache.clear();
+        redirectsCache = null;
       } else if (licenseKey) {
         invalidateLicenseCache(licenseKey);
       }
@@ -2584,23 +2585,58 @@ async function startServer() {
       });
     }
 
-    let licenseGroupId = '';
-    const sourceMeta = lic.softwareId ? await fetchPublicSoftwareMeta(lic.softwareId) : null;
-    if (requestedSoftwareId && requestedSoftwareId !== lic.softwareId) {
-      const targetMeta = await fetchPublicSoftwareMeta(requestedSoftwareId);
-      const sameGroup =
-        Boolean(sourceMeta?.licenseGroupId) &&
-        sourceMeta?.licenseGroupId === targetMeta?.licenseGroupId;
-      if (!sameGroup) {
-        return res.json({
-          valid: false,
-          status: 'software_mismatch',
-          softwareId: lic.softwareId,
-          softwareName: lic.softwareName,
-          message: 'This license key does not cover the requested software package.',
-        });
+    const resolveCanonicalSoftwareId = (id: string, map: Record<string, string>) => {
+      let curr = id;
+      for (let i = 0; i < 5; i += 1) {
+        const next = map[curr];
+        if (!next || next === curr) break;
+        curr = next;
       }
-      licenseGroupId = sourceMeta?.licenseGroupId || '';
+      return curr;
+    };
+
+    let licenseGroupId = '';
+    let effectiveSoftwareId = lic.softwareId;
+    let sourceMeta = lic.softwareId ? await fetchPublicSoftwareMeta(lic.softwareId) : null;
+    let redirectMap: Record<string, string> | null = null;
+
+    // If the license's original software slug was renamed (301 redirect), resolve to the new doc for metadata & URLs
+    if (!sourceMeta && lic.softwareId) {
+      redirectMap = await fetchSlugRedirects();
+      const canonicalLicId = resolveCanonicalSoftwareId(lic.softwareId, redirectMap);
+      if (canonicalLicId !== lic.softwareId) {
+        effectiveSoftwareId = canonicalLicId;
+        sourceMeta = await fetchPublicSoftwareMeta(canonicalLicId);
+      }
+    }
+
+    if (requestedSoftwareId && requestedSoftwareId !== lic.softwareId) {
+      if (!redirectMap) {
+        redirectMap = await fetchSlugRedirects();
+      }
+      const canonicalLicId = resolveCanonicalSoftwareId(lic.softwareId, redirectMap);
+      const canonicalReqId = resolveCanonicalSoftwareId(requestedSoftwareId, redirectMap);
+      const isRenamedAlias = canonicalLicId === canonicalReqId;
+
+      if (isRenamedAlias) {
+        effectiveSoftwareId = canonicalLicId;
+        licenseGroupId = sourceMeta?.licenseGroupId || '';
+      } else {
+        const targetMeta = await fetchPublicSoftwareMeta(canonicalReqId);
+        const sameGroup =
+          Boolean(sourceMeta?.licenseGroupId) &&
+          sourceMeta?.licenseGroupId === targetMeta?.licenseGroupId;
+        if (!sameGroup) {
+          return res.json({
+            valid: false,
+            status: 'software_mismatch',
+            softwareId: effectiveSoftwareId,
+            softwareName: lic.softwareName,
+            message: 'This license key does not cover the requested software package.',
+          });
+        }
+        licenseGroupId = sourceMeta?.licenseGroupId || '';
+      }
     } else {
       licenseGroupId = sourceMeta?.licenseGroupId || '';
     }
@@ -2613,7 +2649,7 @@ async function startServer() {
         : DEFAULT_MAX_TRANSFERS_PER_MONTH;
 
     const fixUrl = `${origin}/license?key=${encodeURIComponent(rawKey)}`;
-    const buyUrl = `${origin}/software/${encodeURIComponent(lic.softwareId)}?buy=license`;
+    const buyUrl = `${origin}/software/${encodeURIComponent(effectiveSoftwareId)}?buy=license`;
     const now = Date.now();
 
     if (lic.status === 'revoked') {
