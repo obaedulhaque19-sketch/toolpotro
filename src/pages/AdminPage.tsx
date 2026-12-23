@@ -4,6 +4,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   onSnapshot,
   orderBy,
   query,
@@ -1680,18 +1681,71 @@ export function AdminPage() {
   const handleUpdateOrderStatus = async (order: PaymentOrder, nextStatus: LicenseStatus) => {
     try {
       const batch = writeBatch(db);
+      const isRenewalOrder = order.orderType === 'renewal';
+
+      if (isRenewalOrder && nextStatus === 'verified' && !order.renewalApplied && order.licenseKey) {
+        const licRef = doc(db, 'licenses', order.licenseKey);
+        const licSnap = await getDoc(licRef);
+        if (!licSnap.exists()) {
+          throw new Error('Target license key not found for this renewal order.');
+        }
+        const licData = licSnap.data() as LicenseRecord;
+        const nowMs = Date.now();
+        const previousExpiresAtMs = Number(licData.expiresAtMs || 0);
+        const durationDays =
+          typeof order.durationDays === 'number' && order.durationDays >= 0
+            ? Math.floor(order.durationDays)
+            : 365;
+        const nextExpiresAtMs =
+          durationDays === 0
+            ? 0
+            : Math.floor(
+                (previousExpiresAtMs > nowMs ? previousExpiresAtMs : nowMs) +
+                  durationDays * 86400 * 1000
+              );
+
+        batch.update(doc(db, 'orders', order.orderId), {
+          status: 'verified',
+          renewalApplied: true,
+          previousExpiresAtMs,
+          expiresAtMs: nextExpiresAtMs,
+          updatedAt: serverTimestamp(),
+        });
+        const licenseUpdate: Record<string, unknown> = {
+          status: 'verified',
+          expiresAtMs: nextExpiresAtMs,
+          durationDays,
+          updatedAt: serverTimestamp(),
+        };
+        if (order.planId) licenseUpdate.planId = order.planId;
+        if (order.planName) licenseUpdate.planName = order.planName;
+        batch.update(licRef, licenseUpdate);
+        await batch.commit();
+        void invalidateServerLicenseCache(order.licenseKey);
+        void logModeratorAction({
+          action: 'renewal_verified',
+          targetType: 'order',
+          targetId: order.orderId,
+          targetLabel: `${order.softwareName} (${order.licenseKey})`,
+          before: { status: order.status, expiresAtMs: previousExpiresAtMs, renewalApplied: false },
+          after: { status: 'verified', expiresAtMs: nextExpiresAtMs, renewalApplied: true },
+        });
+        return;
+      }
+
       batch.update(doc(db, 'orders', order.orderId), {
         status: nextStatus,
         updatedAt: serverTimestamp(),
       });
-      if (order.licenseKey) {
+      // For unapplied renewal orders, do not overwrite/lock the user's existing active license.
+      if (order.licenseKey && !isRenewalOrder) {
         batch.update(doc(db, 'licenses', order.licenseKey), {
           status: nextStatus,
           updatedAt: serverTimestamp(),
         });
       }
       await batch.commit();
-      if (order.licenseKey) {
+      if (order.licenseKey && !isRenewalOrder) {
         void invalidateServerLicenseCache(order.licenseKey);
       }
       void logModeratorAction({
@@ -1711,7 +1765,8 @@ export function AdminPage() {
     setDeletingOrder(true);
     try {
       await deleteDoc(doc(db, 'orders', order.orderId));
-      if (order.licenseKey) {
+      // Never delete the original active license when deleting a renewal order record.
+      if (order.licenseKey && order.orderType !== 'renewal') {
         await deleteDoc(doc(db, 'licenses', order.licenseKey));
         void invalidateServerLicenseCache(order.licenseKey);
       }
@@ -2980,7 +3035,11 @@ export function AdminPage() {
                       );
                     }
                     return filteredOrders.map((ord) => {
-                      const lic = licenses.find((l) => l.orderId === ord.orderId);
+                      const lic =
+                        licenses.find((l) => l.orderId === ord.orderId) ||
+                        (ord.licenseKey
+                          ? licenses.find((l) => l.licenseKey === ord.licenseKey)
+                          : undefined);
                       const sym = ord.currency === 'BDT' ? '৳' : '$';
                       const validity = getValidityMeta(ord, lic);
                       const smsDiag = getOrderSmsDiagnostic(ord, lic);
@@ -2995,8 +3054,13 @@ export function AdminPage() {
                             </div>
                           </td>
                           <td className="py-3 px-4">
-                            <div className="font-medium text-slate-900 dark:text-zinc-100">
-                              {ord.softwareName}
+                            <div className="font-medium text-slate-900 dark:text-zinc-100 flex items-center gap-1.5 flex-wrap">
+                              <span>{ord.softwareName}</span>
+                              {ord.orderType === 'renewal' && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-500/15 text-teal-800 dark:bg-[#10d9a0]/20 dark:text-[#2ee6b8]">
+                                  Renewal
+                                </span>
+                              )}
                             </div>
                             <div className="text-xs font-mono text-slate-500 dark:text-zinc-400">
                               {ord.planName || 'Standard'} · {sym}{ord.amount}

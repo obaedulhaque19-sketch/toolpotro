@@ -1145,6 +1145,8 @@ interface FirestoreOrderPaymentMeta {
   orderId: string;
   softwareId: string;
   planId?: string;
+  planName?: string;
+  durationDays?: number;
   currency: 'BDT' | 'USD';
   amount: number;
   originalAmount?: number;
@@ -1155,6 +1157,10 @@ interface FirestoreOrderPaymentMeta {
   senderPhone?: string;
   status?: string;
   licenseKey?: string;
+  orderType?: 'new' | 'renewal';
+  renewalApplied?: boolean;
+  expiresAtMs?: number;
+  updateTime?: string;
 }
 
 async function fetchOrderPaymentMeta(
@@ -1176,18 +1182,25 @@ async function fetchOrderPaymentMeta(
     });
     if (!resp.ok) return null;
     const json = (await resp.json()) as {
+      updateTime?: string;
       fields?: Record<
         string,
-        { stringValue?: string; integerValue?: string; doubleValue?: number }
+        { stringValue?: string; integerValue?: string; doubleValue?: number; booleanValue?: boolean }
       >;
     };
     const f = json.fields;
     if (!f) return null;
     const pricingSourceRaw = f.pricingSource?.stringValue;
+    const orderTypeRaw = f.orderType?.stringValue;
     return {
       orderId,
       softwareId: f.softwareId?.stringValue || '',
       planId: f.planId?.stringValue || undefined,
+      planName: f.planName?.stringValue || undefined,
+      durationDays:
+        f.durationDays !== undefined
+          ? Number(f.durationDays?.integerValue ?? f.durationDays?.doubleValue ?? 0)
+          : undefined,
       currency: f.currency?.stringValue === 'USD' ? 'USD' : 'BDT',
       amount: Number(f.amount?.doubleValue ?? f.amount?.integerValue ?? 0),
       originalAmount:
@@ -1207,6 +1220,13 @@ async function fetchOrderPaymentMeta(
       senderPhone: f.senderPhone?.stringValue?.trim(),
       status: f.status?.stringValue || undefined,
       licenseKey: f.licenseKey?.stringValue?.trim().toUpperCase() || undefined,
+      orderType: orderTypeRaw === 'renewal' ? 'renewal' : orderTypeRaw === 'new' ? 'new' : undefined,
+      renewalApplied: f.renewalApplied?.booleanValue === true,
+      expiresAtMs:
+        f.expiresAtMs !== undefined
+          ? Number(f.expiresAtMs?.integerValue ?? f.expiresAtMs?.doubleValue ?? 0)
+          : undefined,
+      updateTime: json.updateTime,
     };
   } catch {
     return null;
@@ -1899,6 +1919,93 @@ async function persistSmsAndVerifyViaServiceAccount(
       }
     }
 
+    // 3. If no awaiting new license matched, check pending renewal orders by trxId
+    if (!matchedOrderId) {
+      const renewalQueryRes = await fetch(`${baseUrl}:runQuery`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'orders' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'trxId' },
+                op: 'EQUAL',
+                value: { stringValue: receipt.trxId },
+              },
+            },
+            limit: 5,
+          },
+        }),
+        signal: AbortSignal.timeout(3500),
+      });
+
+      if (renewalQueryRes.ok) {
+        const rows = (await renewalQueryRes.json()) as Array<{
+          document?: {
+            name?: string;
+            fields?: Record<
+              string,
+              { stringValue?: string; integerValue?: string; doubleValue?: number; booleanValue?: boolean }
+            >;
+          };
+        }>;
+        for (const r of rows) {
+          const f = r.document?.fields;
+          if (!f) continue;
+          const ordId = f.orderId?.stringValue || r.document?.name?.split('/').pop() || '';
+          const licKey = (f.licenseKey?.stringValue || '').toUpperCase().trim();
+          const ordType = f.orderType?.stringValue || '';
+          const alreadyApplied = f.renewalApplied?.booleanValue === true;
+          const ordStatus = f.status?.stringValue || '';
+          const ordAmount = Number(f.amount?.doubleValue ?? f.amount?.integerValue ?? 0);
+
+          if (
+            !ordId ||
+            !licKey ||
+            ordType !== 'renewal' ||
+            alreadyApplied ||
+            ordStatus === 'revoked' ||
+            ordAmount <= 0
+          ) {
+            continue;
+          }
+
+          const alreadyUsedElsewhere = await isTrxIdAlreadyVerifiedElsewhere(
+            receipt.trxId,
+            ordId,
+            licKey
+          );
+          if (alreadyUsedElsewhere) {
+            break;
+          }
+
+          const check = evaluateSmsMatch({
+            receipt,
+            expectedProvider: f.paymentMethod?.stringValue?.trim().toLowerCase(),
+            expectedPhone: f.senderPhone?.stringValue?.trim(),
+            expectedAmount: ordAmount,
+            targetOrderId: ordId,
+            targetLicenseKey: licKey,
+          });
+
+          if (check.ok) {
+            const applied = await applyRenewalOrderAtomically(ordId, licKey);
+            if (applied.applied) {
+              await markSmsMatchedInFirestore(receipt, ordId, licKey);
+              matchedLicenseKey = licKey;
+              matchedOrderId = ordId;
+              smsStatus = 'matched';
+              break;
+            }
+          }
+        }
+      }
+    }
+
     receipt.matchedLicenseKey = matchedLicenseKey || undefined;
     receipt.matchedOrderId = matchedOrderId || undefined;
     receipt.status = smsStatus;
@@ -1942,6 +2049,100 @@ async function promoteLicenseViaServiceAccount(licenseKey: string, orderId: stri
   }
 
   invalidateLicenseCache(licenseKey);
+}
+
+// Atomically & idempotently extends an existing license key using a verified renewal order.
+async function applyRenewalOrderAtomically(
+  orderId: string,
+  licenseKey: string
+): Promise<{ applied: boolean; nextExpiresAtMs: number; previousExpiresAtMs: number }> {
+  const token = await getFirebaseAdminAccessToken();
+  if (!token) return { applied: false, nextExpiresAtMs: 0, previousExpiresAtMs: 0 };
+  const cfg = getFirebasePublicConfig();
+  if (!cfg.projectId) return { applied: false, nextExpiresAtMs: 0, previousExpiresAtMs: 0 };
+
+  const orderMeta = await fetchOrderPaymentMeta(orderId);
+  if (!orderMeta || orderMeta.orderType !== 'renewal' || orderMeta.renewalApplied) {
+    return { applied: false, nextExpiresAtMs: 0, previousExpiresAtMs: orderMeta?.expiresAtMs || 0 };
+  }
+
+  const lic = await fetchLicenseDoc(licenseKey, { bypassCache: true });
+  if (!lic || lic.status === 'revoked') {
+    return { applied: false, nextExpiresAtMs: 0, previousExpiresAtMs: lic?.expiresAtMs || 0 };
+  }
+
+  const nowMs = Date.now();
+  const durationDays =
+    typeof orderMeta.durationDays === 'number' && orderMeta.durationDays >= 0
+      ? Math.floor(orderMeta.durationDays)
+      : 365;
+  const previousExpiresAtMs = Number(lic.expiresAtMs || 0);
+  const nextExpiresAtMs =
+    durationDays === 0
+      ? 0
+      : Math.floor((previousExpiresAtMs > nowMs ? previousExpiresAtMs : nowMs) + durationDays * 86400 * 1000);
+
+  const docRoot = `projects/${cfg.projectId}/databases/${cfg.databaseId}/documents`;
+  const baseUrl = `https://firestore.googleapis.com/v1/${docRoot}`;
+
+  const orderWrite: Record<string, unknown> = {
+    update: {
+      name: `${docRoot}/orders/${orderId}`,
+      fields: {
+        status: { stringValue: 'verified' },
+        renewalApplied: { booleanValue: true },
+        previousExpiresAtMs: { integerValue: String(previousExpiresAtMs) },
+        expiresAtMs: { integerValue: String(nextExpiresAtMs) },
+      },
+    },
+    updateMask: {
+      fieldPaths: ['status', 'renewalApplied', 'previousExpiresAtMs', 'expiresAtMs'],
+    },
+    updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+  };
+  if (orderMeta.updateTime) {
+    orderWrite.currentDocument = { updateTime: orderMeta.updateTime };
+  }
+
+  const licenseFields: Record<string, FirestoreRestValue> = {
+    status: { stringValue: 'verified' },
+    expiresAtMs: { integerValue: String(nextExpiresAtMs) },
+    durationDays: { integerValue: String(durationDays) },
+  };
+  const licenseMaskPaths = ['status', 'expiresAtMs', 'durationDays'];
+  if (orderMeta.planId) {
+    licenseFields.planId = { stringValue: orderMeta.planId };
+    licenseMaskPaths.push('planId');
+  }
+  if (orderMeta.planName) {
+    licenseFields.planName = { stringValue: orderMeta.planName };
+    licenseMaskPaths.push('planName');
+  }
+
+  const licenseWrite: Record<string, unknown> = {
+    update: {
+      name: `${docRoot}/licenses/${licenseKey}`,
+      fields: licenseFields,
+    },
+    updateMask: { fieldPaths: licenseMaskPaths },
+    updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+  };
+
+  try {
+    const commitResp = await fetch(`${baseUrl}:commit`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ writes: [orderWrite, licenseWrite] }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!commitResp.ok) {
+      return { applied: false, nextExpiresAtMs: 0, previousExpiresAtMs };
+    }
+    invalidateLicenseCache(licenseKey);
+    return { applied: true, nextExpiresAtMs, previousExpiresAtMs };
+  } catch {
+    return { applied: false, nextExpiresAtMs: 0, previousExpiresAtMs };
+  }
 }
 
 function timingSafeEqualString(a: string, b: string): boolean {
@@ -2856,6 +3057,392 @@ async function startServer() {
     }
   );
 
+  // Authoritative Server-Side License Renewal:
+  // Extends the SAME license key without changing bound devices or key code.
+  // Security: NEVER extends expiresAtMs until a matching bKash/Nagad SMS is verified (or Admin approves).
+  app.post(
+    '/api/payments/renew-license',
+    paymentActionLimiter,
+    express.json({ limit: '16kb' }),
+    async (req, res) => {
+      const rawKey = String(req.body?.licenseKey || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9-]/g, '');
+      const requestedPlanId = String(req.body?.planId || '').trim().slice(0, 80);
+      const rawCouponCode = String(req.body?.couponCode || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9_-]/g, '');
+      const paymentMethodRaw = String(req.body?.paymentMethod || '').trim().toLowerCase();
+      const paymentMethod: 'bkash' | 'nagad' | null =
+        paymentMethodRaw === 'bkash' ? 'bkash' : paymentMethodRaw === 'nagad' ? 'nagad' : null;
+      const senderPhone = String(req.body?.senderPhone || '').trim().slice(0, 30);
+      const cleanTrx = String(req.body?.trxId || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9_-]/g, '')
+        .slice(0, 60);
+
+      if (!rawKey || !/^[A-Z0-9-]{8,64}$/.test(rawKey)) {
+        return res.status(400).json({ error: 'invalid_key', message: 'Invalid license key format.' });
+      }
+      if (!paymentMethod) {
+        return res.status(400).json({
+          error: 'invalid_payment_method',
+          message: 'Please choose bKash or Nagad.',
+        });
+      }
+      if (senderPhone.length < 4 || normalizeBdPhone(senderPhone).length < 6) {
+        return res.status(400).json({
+          error: 'invalid_phone',
+          message: 'Please enter a valid sender bKash or Nagad phone number.',
+        });
+      }
+      if (cleanTrx.length < 4) {
+        return res.status(400).json({
+          error: 'invalid_trx',
+          message: 'Please enter a valid Transaction ID (TrxID).',
+        });
+      }
+
+      const token = await getFirebaseAdminAccessToken();
+      if (!token) {
+        return res.status(503).json({
+          error: 'server_checkout_unavailable',
+          message:
+            'Secure checkout server credentials (FIREBASE_SERVICE_ACCOUNT_JSON) are not configured on the server.',
+        });
+      }
+      const cfg = getFirebasePublicConfig();
+      if (!cfg.projectId) {
+        return res.status(503).json({
+          error: 'server_checkout_unavailable',
+          message: 'Firebase project configuration is missing.',
+        });
+      }
+
+      const lic = await fetchLicenseDoc(rawKey, { bypassCache: true });
+      if (!lic) {
+        return res.status(404).json({ error: 'not_found', message: 'License key not found.' });
+      }
+      if (lic.status === 'revoked') {
+        return res.status(403).json({
+          error: 'license_revoked',
+          message: 'This license key has been revoked and cannot be renewed.',
+        });
+      }
+      if (lic.expiresAtMs === 0) {
+        return res.status(400).json({
+          error: 'already_lifetime',
+          message: 'This license already has Lifetime access—no renewal needed.',
+        });
+      }
+
+      let effectiveSoftwareId = lic.softwareId;
+      let sw = effectiveSoftwareId ? await fetchSoftwareDocFresh(effectiveSoftwareId) : null;
+      if (!sw && effectiveSoftwareId) {
+        const redirectMap = await fetchSlugRedirects();
+        let curr = effectiveSoftwareId;
+        for (let i = 0; i < 5; i += 1) {
+          const next = redirectMap[curr];
+          if (!next || next === curr) break;
+          curr = next;
+        }
+        if (curr !== effectiveSoftwareId) {
+          effectiveSoftwareId = curr;
+          sw = await fetchSoftwareDocFresh(effectiveSoftwareId);
+        }
+      }
+      if (!sw || sw.status !== 'active') {
+        return res.status(404).json({
+          error: 'software_not_found',
+          message: 'This software package is unavailable or no longer active.',
+        });
+      }
+
+      let planId = 'standard';
+      let planName = 'Standard License';
+      let durationDays = 365;
+      let originalAmount = sw.price;
+
+      if (sw.plans.length > 0) {
+        const matchedPlan = requestedPlanId
+          ? sw.plans.find((p) => p.id === requestedPlanId)
+          : sw.plans[0];
+        if (!matchedPlan) {
+          return res.status(400).json({
+            error: 'invalid_plan',
+            message: 'The selected renewal plan is no longer available. Please refresh the page.',
+          });
+        }
+        planId = matchedPlan.id;
+        planName = matchedPlan.name;
+        durationDays = matchedPlan.durationDays;
+        originalAmount = matchedPlan.price;
+      }
+
+      originalAmount = roundMoney2(originalAmount);
+      if (originalAmount <= 0) {
+        return res.status(400).json({
+          error: 'software_is_free',
+          message: 'This plan has no charge and cannot be purchased as a paid renewal.',
+        });
+      }
+
+      let appliedCoupon: FirestoreCouponDoc | null = null;
+      let discountAmount = 0;
+      let finalAmount = originalAmount;
+
+      if (rawCouponCode) {
+        const couponDoc = await fetchCouponDocFresh(rawCouponCode);
+        const evalRes = evaluateCouponForSoftware(couponDoc, sw.id, originalAmount);
+        if (!evalRes.ok) {
+          return res.status(400).json({ error: evalRes.code, message: evalRes.message });
+        }
+        appliedCoupon = couponDoc;
+        discountAmount = evalRes.discountAmount;
+        finalAmount = evalRes.finalAmount;
+
+        if (finalAmount <= 0) {
+          return res.status(400).json({
+            error: 'coupon_makes_free',
+            message: 'This coupon covers the full price. No payment transaction is required.',
+          });
+        }
+      }
+
+      const customerName =
+        String(req.body?.customerName || '').trim().slice(0, 100) || 'Renewal Customer';
+      const customerEmail =
+        String(req.body?.customerEmail || '').trim().slice(0, 200) || 'renewal@toolpotro.local';
+
+      return withTrxLock(cleanTrx, async () => {
+        const usedElsewhere = await isTrxIdAlreadyVerifiedElsewhere(cleanTrx);
+        if (usedElsewhere) {
+          return res.status(409).json({
+            error: 'trx_already_used',
+            message: 'This Transaction ID (TrxID) has already been used for another order.',
+          });
+        }
+
+        const state = loadSmsState();
+        const fsSmsMeta = await fetchSmsTransactionDocWithMeta(cleanTrx);
+        const smsReceipt = fsSmsMeta?.receipt || state.receipts[cleanTrx];
+        if (fsSmsMeta?.receipt) {
+          state.receipts[cleanTrx] = fsSmsMeta.receipt;
+        }
+
+        let isMatchedNow = false;
+        let mismatchReason: string | undefined;
+        let canAtomicallyMarkSmsMatched = false;
+
+        if (smsReceipt) {
+          if (smsReceipt.status === 'matched' || smsReceipt.status === 'ignored') {
+            return res.status(409).json({
+              error: 'trx_already_used',
+              message: 'This Transaction ID (TrxID) has already been used or marked unavailable.',
+            });
+          }
+
+          const check = evaluateSmsMatch({
+            receipt: smsReceipt,
+            expectedProvider: paymentMethod,
+            expectedPhone: senderPhone,
+            expectedAmount: finalAmount,
+          });
+
+          if (check.ok) {
+            isMatchedNow = true;
+            canAtomicallyMarkSmsMatched = Boolean(fsSmsMeta?.updateTime);
+          } else if (check.reason === 'already_used') {
+            return res.status(409).json({
+              error: 'trx_already_used',
+              message: 'This Transaction ID (TrxID) has already been used for another order.',
+            });
+          } else if (check.reason === 'insufficient_amount') {
+            const sym = sw.currency === 'BDT' ? '৳' : '$';
+            mismatchReason = `Received amount (${sym}${smsReceipt.amount}) is less than required (${sym}${finalAmount}).`;
+          } else if (check.reason === 'provider_mismatch') {
+            mismatchReason = `Payment method mismatch: SMS is from ${smsReceipt.provider.toUpperCase()}, but ${paymentMethod.toUpperCase()} was selected.`;
+          } else if (check.reason === 'phone_mismatch') {
+            mismatchReason = 'Sender phone number does not match the received payment SMS.';
+          }
+        }
+
+        const nowMs = Date.now();
+        const orderId = generateSecureOrderId(nowMs);
+        const previousExpiresAtMs = Number(lic.expiresAtMs || 0);
+        const computedExpiresAtMs =
+          durationDays === 0
+            ? 0
+            : Math.floor(
+                (previousExpiresAtMs > nowMs ? previousExpiresAtMs : nowMs) +
+                  durationDays * 86400 * 1000
+              );
+
+        const docRoot = `projects/${cfg.projectId}/databases/${cfg.databaseId}/documents`;
+        const baseUrl = `https://firestore.googleapis.com/v1/${docRoot}`;
+
+        const orderFields: Record<string, FirestoreRestValue> = {
+          orderId: { stringValue: orderId },
+          softwareId: { stringValue: sw.id },
+          softwareName: { stringValue: sw.name },
+          planId: { stringValue: planId },
+          planName: { stringValue: planName },
+          durationDays: { integerValue: String(durationDays) },
+          currency: { stringValue: sw.currency },
+          amount: { doubleValue: finalAmount },
+          originalAmount: { doubleValue: originalAmount },
+          discountAmount: { doubleValue: discountAmount },
+          pricingSource: { stringValue: 'server' },
+          paymentMethod: { stringValue: paymentMethod },
+          customerName: { stringValue: customerName },
+          customerEmail: { stringValue: customerEmail.includes('@') ? customerEmail : 'renewal@toolpotro.local' },
+          senderPhone: { stringValue: senderPhone },
+          trxId: { stringValue: cleanTrx },
+          licenseKey: { stringValue: rawKey },
+          orderType: { stringValue: 'renewal' },
+          renewalApplied: { booleanValue: isMatchedNow },
+          previousExpiresAtMs: { integerValue: String(previousExpiresAtMs) },
+          status: { stringValue: isMatchedNow ? 'verified' : 'provisional' },
+          graceUntilMs: { integerValue: String(nowMs) },
+          expiresAtMs: { integerValue: String(isMatchedNow ? computedExpiresAtMs : previousExpiresAtMs) },
+        };
+        if (appliedCoupon) {
+          orderFields.couponCode = { stringValue: appliedCoupon.code };
+        }
+
+        const writes: Array<Record<string, unknown>> = [
+          {
+            update: { name: `${docRoot}/orders/${orderId}`, fields: orderFields },
+            currentDocument: { exists: false },
+            updateTransforms: [
+              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+          },
+        ];
+
+        // Extend the license ONLY when SMS payment is verified!
+        if (isMatchedNow) {
+          writes.push({
+            update: {
+              name: `${docRoot}/licenses/${rawKey}`,
+              fields: {
+                status: { stringValue: 'verified' },
+                expiresAtMs: { integerValue: String(computedExpiresAtMs) },
+                planId: { stringValue: planId },
+                planName: { stringValue: planName },
+                durationDays: { integerValue: String(durationDays) },
+              },
+            },
+            updateMask: {
+              fieldPaths: ['status', 'expiresAtMs', 'planId', 'planName', 'durationDays'],
+            },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+        }
+
+        if (appliedCoupon && appliedCoupon.updateTime) {
+          writes.push({
+            update: {
+              name: `${docRoot}/coupons/${appliedCoupon.code}`,
+              fields: {
+                usedCount: { integerValue: String(appliedCoupon.usedCount + 1) },
+              },
+            },
+            updateMask: { fieldPaths: ['usedCount'] },
+            currentDocument: { updateTime: appliedCoupon.updateTime },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+        }
+
+        if (isMatchedNow && canAtomicallyMarkSmsMatched && fsSmsMeta?.updateTime) {
+          const safeSmsId = cleanTrx.replace(/[^a-zA-Z0-9_-]/g, '_');
+          writes.push({
+            update: {
+              name: `${docRoot}/smsTransactions/${safeSmsId}`,
+              fields: {
+                status: { stringValue: 'matched' },
+                matchedOrderId: { stringValue: orderId },
+                matchedLicenseKey: { stringValue: rawKey },
+              },
+            },
+            updateMask: { fieldPaths: ['status', 'matchedOrderId', 'matchedLicenseKey'] },
+            currentDocument: { updateTime: fsSmsMeta.updateTime },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+        }
+
+        const commitResp = await fetch(`${baseUrl}:commit`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ writes }),
+          signal: AbortSignal.timeout(5000),
+        });
+
+        if (!commitResp.ok) {
+          const errText = await commitResp.text().catch(() => '');
+          if (commitResp.status === 409 || errText.includes('FAILED_PRECONDITION') || errText.includes('ABORTED')) {
+            return res.status(409).json({
+              error: 'concurrent_conflict',
+              message:
+                'This coupon or transaction was just updated by another request. Please try again.',
+            });
+          }
+          lastFirestoreSyncError = `Renewal commit failed (${commitResp.status}): ${errText.slice(0, 140)}`;
+          return res.status(502).json({
+            error: 'renewal_commit_failed',
+            message: 'Could not save your renewal request right now. Please try again in a moment.',
+          });
+        }
+
+        if (isMatchedNow) {
+          invalidateLicenseCache(rawKey);
+          if (smsReceipt) {
+            smsReceipt.status = 'matched';
+            smsReceipt.matchedOrderId = orderId;
+            smsReceipt.matchedLicenseKey = rawKey;
+            if (!canAtomicallyMarkSmsMatched) {
+              smsReceipt.syncedToFirestore = await markSmsMatchedInFirestore(smsReceipt, orderId, rawKey);
+            } else {
+              smsReceipt.syncedToFirestore = true;
+            }
+            state.receipts[cleanTrx] = smsReceipt;
+            state.verifiedKeys[rawKey] = {
+              trxId: cleanTrx,
+              amount: smsReceipt.amount,
+              matchedAtMs: nowMs,
+            };
+            saveSmsState(state);
+          }
+        }
+
+        return res.status(201).json({
+          ok: true,
+          orderId,
+          licenseKey: rawKey,
+          status: isMatchedNow ? 'verified' : 'pending',
+          mismatchReason,
+          planName,
+          durationDays,
+          originalAmount,
+          discountAmount,
+          amount: finalAmount,
+          couponCode: appliedCoupon?.code || undefined,
+          currency: sw.currency,
+          previousExpiresAtMs,
+          expiresAtMs: isMatchedNow ? computedExpiresAtMs : previousExpiresAtMs,
+          projectedExpiresAtMs: computedExpiresAtMs,
+        });
+      });
+    }
+  );
+
   // Public check: matches a submitted TrxID against Firebase & server-buffered bKash/Nagad SMS receipts.
   // Security: NEVER trusts client-supplied req.body.amount — always reads authoritative amount from Firestore.
   app.post(
@@ -2966,8 +3553,16 @@ async function startServer() {
         state.receipts[trxId] = receipt;
         saveSmsState(state);
 
+        let nextExpiresAtMs: number | undefined;
         if (resolvedLicenseKey) {
-          await promoteLicenseViaServiceAccount(resolvedLicenseKey, resolvedOrderId);
+          if (orderMeta?.orderType === 'renewal' && resolvedOrderId) {
+            const renewalRes = await applyRenewalOrderAtomically(resolvedOrderId, resolvedLicenseKey);
+            if (renewalRes.applied) {
+              nextExpiresAtMs = renewalRes.nextExpiresAtMs;
+            }
+          } else {
+            await promoteLicenseViaServiceAccount(resolvedLicenseKey, resolvedOrderId);
+          }
         }
 
         return res.json({
@@ -2976,6 +3571,7 @@ async function startServer() {
           amount: receipt.amount,
           expectedAmount,
           provider: receipt.provider,
+          expiresAtMs: nextExpiresAtMs,
         });
       });
     }
@@ -3110,8 +3706,15 @@ async function startServer() {
         : DEFAULT_MAX_TRANSFERS_PER_MONTH;
 
     const fixUrl = `${origin}/license?key=${encodeURIComponent(rawKey)}`;
-    const buyUrl = `${origin}/software/${encodeURIComponent(effectiveSoftwareId)}?buy=license`;
+    const buyUrl = `${origin}/license?key=${encodeURIComponent(rawKey)}&renew=1`;
     const now = Date.now();
+
+    const currentTransferWindowStart = Number(lic.transferWindowStartMs || 0);
+    const activeTransferUsed =
+      currentTransferWindowStart > 0 && now - currentTransferWindowStart < THIRTY_DAYS_MS
+        ? Math.max(0, Number(lic.transferCount || 0))
+        : 0;
+    const baseTransfersRemaining = Math.max(0, maxTransfersPerMonth - activeTransferUsed);
 
     if (lic.status === 'revoked') {
       return res.json({
@@ -3120,6 +3723,10 @@ async function startServer() {
         softwareId: lic.softwareId,
         softwareName: lic.softwareName,
         planName: lic.planName,
+        maxDevices: lic.maxDevices,
+        activeDevices: (lic.boundDevices || []).length,
+        maxTransfersPerMonth,
+        transfersRemaining: baseTransfersRemaining,
         fixUrl,
         buyUrl,
         message: 'This license key has been revoked.',
@@ -3134,6 +3741,10 @@ async function startServer() {
         softwareName: lic.softwareName,
         planName: lic.planName,
         expiresAtMs: lic.expiresAtMs,
+        maxDevices: lic.maxDevices,
+        activeDevices: (lic.boundDevices || []).length,
+        maxTransfersPerMonth,
+        transfersRemaining: baseTransfersRemaining,
         buyUrl,
         fixUrl,
         message: 'Subscription period has expired. Please renew.',

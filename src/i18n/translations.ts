@@ -135,6 +135,41 @@ export interface Translations {
     resubmitSuccessMatched: string;
     resubmitSuccessPending: string;
     buyNewPlan: string;
+    planAmountLabel: string;
+    lastTrxLabel: string;
+    expiresLabel: string;
+    remainingLabel: string;
+    devicesLabel: string;
+    shiftsLabel: string;
+    daysLeftSuffix: string;
+    expiredAgoSuffix: string;
+    expiresToday: string;
+    lifetimeLabel: string;
+    renewTitle: string;
+    renewSubtitle: string;
+    selectPlanLabel: string;
+    noPlansAvailable: string;
+    currentRemainingLabel: string;
+    addedDurationLabel: string;
+    newTotalLabel: string;
+    newExpiryLabel: string;
+    startsTodayLabel: string;
+    daysUnit: string;
+    couponPlaceholder: string;
+    applyCouponBtn: string;
+    removeCouponBtn: string;
+    finalAmountLabel: string;
+    senderPhonePlaceholder: string;
+    trxPlaceholder: string;
+    renewSubmitBtn: string;
+    renewSubmitting: string;
+    renewSuccessVerified: string;
+    renewSuccessPending: string;
+    checkSmsAgainBtn: string;
+    checkingSms: string;
+    revokedNoRenew: string;
+    lifetimeNoRenew: string;
+    buyDifferentKey: string;
   };
   admin: {
     title: string;
@@ -373,6 +408,44 @@ export const translations: Record<Language, Translations> = {
       resubmitSuccessMatched: 'Payment matched! Your license is now fully verified and unlocked.',
       resubmitSuccessPending: 'TrxID updated. Automated verification or Admin review will unlock it shortly.',
       buyNewPlan: 'Purchase New Subscription',
+      planAmountLabel: 'Plan / Amount',
+      lastTrxLabel: 'Last TrxID',
+      expiresLabel: 'Expires',
+      remainingLabel: 'Time Left',
+      devicesLabel: 'Devices',
+      shiftsLabel: 'Device Shifts (30d)',
+      daysLeftSuffix: 'days left',
+      expiredAgoSuffix: 'days ago',
+      expiresToday: 'Expires today',
+      lifetimeLabel: 'Lifetime',
+      renewTitle: 'Renew / Extend This License',
+      renewSubtitle:
+        'Pick any plan below to add time directly to this same license key. Your existing devices stay connected—no need to change your key in the app.',
+      selectPlanLabel: 'Choose a Renewal Plan',
+      noPlansAvailable: 'No paid renewal plans are currently active for this software.',
+      currentRemainingLabel: 'Current time left',
+      addedDurationLabel: 'Plan adds',
+      newTotalLabel: 'New total validity',
+      newExpiryLabel: 'New expiry date',
+      startsTodayLabel: 'Expired · Starts today',
+      daysUnit: 'days',
+      couponPlaceholder: 'Coupon code (optional)',
+      applyCouponBtn: 'Apply',
+      removeCouponBtn: 'Remove',
+      finalAmountLabel: 'Renewal Total',
+      senderPhonePlaceholder: 'Sender number (017XXXXXXXX)',
+      trxPlaceholder: 'Transaction ID (e.g. BKA9X72LMQ)',
+      renewSubmitBtn: 'Submit & Extend License',
+      renewSubmitting: 'Verifying...',
+      renewSuccessVerified:
+        'Payment matched! Your license validity has been extended on the same key.',
+      renewSuccessPending:
+        'Renewal request submitted! To keep payments safe, your expiry will extend automatically the moment your bKash/Nagad SMS arrives (or after Admin review).',
+      checkSmsAgainBtn: 'Check SMS Again',
+      checkingSms: 'Checking...',
+      revokedNoRenew: 'This license key has been revoked and cannot be renewed.',
+      lifetimeNoRenew: 'This license already has Lifetime access—no renewal needed.',
+      buyDifferentKey: 'Buy a new license key instead',
     },
     admin: {
       title: 'Toolpotro Admin Console',
@@ -642,6 +715,44 @@ export const translations: Record<Language, Translations> = {
       resubmitSuccessMatched: 'পেমেন্ট মিলে গেছে! আপনার লাইসেন্স সম্পূর্ণ ভেরিফায়েড ও আনলক হয়েছে।',
       resubmitSuccessPending: 'নতুন TrxID জমা হয়েছে। SMS ম্যাচ বা অ্যাডমিন যাচাইয়ের পর আনলক হয়ে যাবে।',
       buyNewPlan: 'নতুন প্যাকেজ কিনুন',
+      planAmountLabel: 'প্ল্যান / মূল্য',
+      lastTrxLabel: 'সর্বশেষ TrxID',
+      expiresLabel: 'মেয়াদ শেষ',
+      remainingLabel: 'বাকি সময়',
+      devicesLabel: 'ডিভাইস',
+      shiftsLabel: 'ডিভাইস শিফট (৩০ দিন)',
+      daysLeftSuffix: 'দিন বাকি',
+      expiredAgoSuffix: 'দিন আগে শেষ',
+      expiresToday: 'আজই শেষ হবে',
+      lifetimeLabel: 'আজীবন',
+      renewTitle: 'এই লাইসেন্সটি রিনিউ / মেয়াদ বাড়ান',
+      renewSubtitle:
+        'নিচে থেকে যেকোনো প্ল্যান বেছে নিলেই এই একই পুরনো লাইসেন্স কী-তে মেয়াদ যোগ হবে। আপনার আগের ডিভাইসগুলো অক্ষত থাকবে—অ্যাপে নতুন কী বসাতে হবে না।',
+      selectPlanLabel: 'রিনিউ প্ল্যান বেছে নিন',
+      noPlansAvailable: 'এই সফটওয়্যারের জন্য বর্তমানে কোনো রিনিউ প্ল্যান চালু নেই।',
+      currentRemainingLabel: 'বর্তমান বাকি সময়',
+      addedDurationLabel: 'নতুন যোগ হবে',
+      newTotalLabel: 'মোট নতুন মেয়াদ',
+      newExpiryLabel: 'নতুন মেয়াদের তারিখ',
+      startsTodayLabel: 'মেয়াদ শেষ · আজ থেকে শুরু',
+      daysUnit: 'দিন',
+      couponPlaceholder: 'কুপন কোড (যদি থাকে)',
+      applyCouponBtn: 'প্রয়োগ করুন',
+      removeCouponBtn: 'বাদ দিন',
+      finalAmountLabel: 'সর্বমোট রিনিউ মূল্য',
+      senderPhonePlaceholder: 'যে নম্বর থেকে পাঠিয়েছেন (017XXXXXXXX)',
+      trxPlaceholder: 'ট্রানজেকশন আইডি (যেমন BKA9X72LMQ)',
+      renewSubmitBtn: 'সাবমিট ও মেয়াদ বাড়ান',
+      renewSubmitting: 'যাচাই হচ্ছে...',
+      renewSuccessVerified:
+        'পেমেন্ট মিলে গেছে! আপনার এই একই লাইসেন্স কী-তে সফলভাবে মেয়াদ বাড়ানো হয়েছে।',
+      renewSuccessPending:
+        'রিনিউ রিকোয়েস্ট জমা হয়েছে। নিরাপত্তার জন্য আপনার বিকাশ/নগদ SMS সার্ভারে পৌঁছানো মাত্রই (বা অ্যাডমিন যাচাই করলেই) অটোমেটিক মেয়াদ বেড়ে যাবে।',
+      checkSmsAgainBtn: 'আবার SMS চেক করুন',
+      checkingSms: 'চেক হচ্ছে...',
+      revokedNoRenew: 'এই লাইসেন্স কী-টি বাতিল করা হয়েছে, তাই এটি রিনিউ করা যাবে না।',
+      lifetimeNoRenew: 'এই লাইসেন্সটিতে আজীবন অ্যাক্সেস রয়েছে—রিনিউ করার প্রয়োজন নেই।',
+      buyDifferentKey: 'বরং নতুন লাইসেন্স কিনুন',
     },
     admin: {
       title: 'টুলপত্র অ্যাডমিন কনসোল',
@@ -911,6 +1022,44 @@ export const translations: Record<Language, Translations> = {
       resubmitSuccessMatched: 'भुगतान मिल गया! आपका लाइसेंस सत्यापित और अनलॉक हो गया है।',
       resubmitSuccessPending: 'TrxID अपडेट हो गया। SMS मिलान या एडमिन समीक्षा के बाद अनलॉक हो जाएगा।',
       buyNewPlan: 'नया पैकेज खरीदें',
+      planAmountLabel: 'प्लान / राशि',
+      lastTrxLabel: 'अंतिम TrxID',
+      expiresLabel: 'समाप्ति तिथि',
+      remainingLabel: 'शेष समय',
+      devicesLabel: 'डिवाइस',
+      shiftsLabel: 'डिवाइस शिफ्ट (30 दिन)',
+      daysLeftSuffix: 'दिन शेष',
+      expiredAgoSuffix: 'दिन पहले समाप्त',
+      expiresToday: 'आज समाप्त होगा',
+      lifetimeLabel: 'लाइफटाइम',
+      renewTitle: 'इस लाइसेंस को रिन्यू / अवधि बढ़ाएं',
+      renewSubtitle:
+        'नीचे कोई भी प्लान चुनें—अवधि इसी पुरानी लाइसेंस कुंजी में जुड़ जाएगी। आपके डिवाइस जुड़े रहेंगे, ऐप में नई कुंजी डालने की ज़रूरत नहीं।',
+      selectPlanLabel: 'रिन्यूअल प्लान चुनें',
+      noPlansAvailable: 'इस सॉफ़्टवेयर के लिए अभी कोई रिन्यूअल प्लान सक्रिय नहीं है।',
+      currentRemainingLabel: 'वर्तमान शेष समय',
+      addedDurationLabel: 'नया समय जुड़ेगा',
+      newTotalLabel: 'कुल नई वैधता',
+      newExpiryLabel: 'नई समाप्ति तिथि',
+      startsTodayLabel: 'समाप्त · आज से शुरू',
+      daysUnit: 'दिन',
+      couponPlaceholder: 'कूपन कोड (वैकल्पिक)',
+      applyCouponBtn: 'लागू करें',
+      removeCouponBtn: 'हटाएं',
+      finalAmountLabel: 'कुल रिन्यूअल राशि',
+      senderPhonePlaceholder: 'भेजने वाला नंबर (017XXXXXXXX)',
+      trxPlaceholder: 'ट्रांज़ैक्शन आईडी (जैसे BKA9X72LMQ)',
+      renewSubmitBtn: 'सबमिट करें और अवधि बढ़ाएं',
+      renewSubmitting: 'सत्यापन जारी...',
+      renewSuccessVerified:
+        'भुगतान मिल गया! इसी लाइसेंस कुंजी की वैधता बढ़ा दी गई है।',
+      renewSuccessPending:
+        'रिन्यूअल अनुरोध सबमिट हो गया। सुरक्षा के लिए bKash/Nagad SMS आते ही (या एडमिन समीक्षा के बाद) अवधि अपने आप बढ़ जाएगी।',
+      checkSmsAgainBtn: 'SMS फिर से जांचें',
+      checkingSms: 'जांच हो रही है...',
+      revokedNoRenew: 'यह लाइसेंस रद्द कर दिया गया है और इसे रिन्यू नहीं किया जा सकता।',
+      lifetimeNoRenew: 'इस लाइसेंस में पहले से लाइफटाइम एक्सेस है।',
+      buyDifferentKey: 'बजाय इसके नया लाइसेंस खरीदें',
     },
     admin: {
       title: 'Toolpotro एडमिन कंसोल',

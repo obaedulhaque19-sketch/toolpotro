@@ -169,7 +169,8 @@ service cloud.firestore {
         'orderId', 'softwareId', 'softwareName', 'planId', 'planName', 'durationDays',
         'currency', 'amount', 'originalAmount', 'discountAmount', 'couponCode',
         'pricingSource', 'paymentMethod', 'customerName',
-        'customerEmail', 'senderPhone', 'trxId', 'licenseKey', 'status',
+        'customerEmail', 'senderPhone', 'trxId', 'licenseKey', 'orderType',
+        'renewalApplied', 'previousExpiresAtMs', 'status',
         'graceUntilMs', 'expiresAtMs', 'notes', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.orderId) &&
@@ -190,6 +191,9 @@ service cloud.firestore {
       data.senderPhone is string && data.senderPhone.size() >= 4 && data.senderPhone.size() <= 30 &&
       data.trxId is string && data.trxId.size() >= 2 && data.trxId.size() <= 60 &&
       (!('licenseKey' in data) || (data.licenseKey is string && data.licenseKey.size() <= 64)) &&
+      (!('orderType' in data) || data.orderType in ['new', 'renewal']) &&
+      (!('renewalApplied' in data) || data.renewalApplied is bool) &&
+      (!('previousExpiresAtMs' in data) || (data.previousExpiresAtMs is int && data.previousExpiresAtMs >= 0)) &&
       data.status in ['provisional', 'verified', 'payment_required', 'revoked'] &&
       data.graceUntilMs is int && data.graceUntilMs >= 0 &&
       data.expiresAtMs is int && data.expiresAtMs >= 0 &&

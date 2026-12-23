@@ -109,6 +109,9 @@ export interface PaymentOrder {
   senderPhone: string;
   trxId: string;
   licenseKey?: string;
+  orderType?: 'new' | 'renewal';
+  renewalApplied?: boolean;
+  previousExpiresAtMs?: number;
   status: LicenseStatus;
   graceUntilMs: number;
   expiresAtMs: number;
