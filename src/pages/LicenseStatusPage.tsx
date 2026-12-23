@@ -1133,6 +1133,27 @@ export function LicenseStatusPage() {
                                 </span>
                               )}
                             </div>
+
+                            {(() => {
+                              const lines = (plan.description || '')
+                                .split('\n')
+                                .map((l) => l.replace(/^[-•*✓✔]\s*/, '').trim())
+                                .filter(Boolean);
+                              if (lines.length === 0) return null;
+                              return (
+                                <ul className="mt-2 space-y-1">
+                                  {lines.map((feat, fIdx) => (
+                                    <li
+                                      key={`${plan.id}-rf-${fIdx}`}
+                                      className="flex items-start gap-1.5 text-[11px] text-[#1e4347] dark:text-slate-300 leading-snug"
+                                    >
+                                      <Check className="w-3 h-3 text-[#0d9488] dark:text-[#2ee6b8] shrink-0 mt-0.5 stroke-[2.5]" />
+                                      <span>{feat}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              );
+                            })()}
                           </button>
                         );
                       })}

@@ -102,6 +102,7 @@ export interface Translations {
     quickNavDescription: string;
     quickNavInstallGuide: string;
     quickNavVideoGuide: string;
+    quickNavPlans: string;
     quickNavCheckout: string;
     quickNavDownload: string;
     videoGuidesTitle: string;
@@ -374,6 +375,7 @@ export const translations: Record<Language, Translations> = {
       quickNavDescription: 'Description',
       quickNavInstallGuide: 'Install Guide',
       quickNavVideoGuide: 'Video Guide',
+      quickNavPlans: 'Plans',
       quickNavCheckout: 'Buy & Checkout',
       quickNavDownload: 'Download',
       videoGuidesTitle: 'Software Video Guides',
@@ -681,6 +683,7 @@ export const translations: Record<Language, Translations> = {
       quickNavDescription: 'বিবরণ',
       quickNavInstallGuide: 'ইনস্টল গাইড',
       quickNavVideoGuide: 'ভিডিও গাইড',
+      quickNavPlans: 'প্যাকেজ / প্ল্যান',
       quickNavCheckout: 'লাইসেন্স / চেকআউট',
       quickNavDownload: 'ডাউনলোড',
       videoGuidesTitle: 'সফটওয়্যার গাইড ভিডিও',
@@ -988,6 +991,7 @@ export const translations: Record<Language, Translations> = {
       quickNavDescription: 'विवरण',
       quickNavInstallGuide: 'इंस्टॉल गाइड',
       quickNavVideoGuide: 'वीडियो गाइड',
+      quickNavPlans: 'प्लान / पैकेज',
       quickNavCheckout: 'लाइसेंस / चेकआउट',
       quickNavDownload: 'डाउनलोड',
       videoGuidesTitle: 'सॉफ़्टवेयर गाइड वीडियो',

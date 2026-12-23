@@ -123,6 +123,7 @@ const EMPTY_SOFTWARE_FORM = {
   shareLicenseAcrossLinked: false,
   licenseGroupId: '',
   syncLinksTwoWay: true,
+  syncPricingAcrossLinked: true,
   price: 0,
   pricingMode: 'free' as SoftwarePricingMode,
   currency: 'BDT' as CurrencyCode,
@@ -1027,6 +1028,7 @@ export function AdminPage() {
       shareLicenseAcrossLinked: Boolean(item.licenseGroupId && item.licenseGroupId.trim()),
       licenseGroupId: item.licenseGroupId || '',
       syncLinksTwoWay: true,
+      syncPricingAcrossLinked: true,
       price: item.price,
       pricingMode: inferredMode,
       currency: item.currency || 'USD',
@@ -1158,7 +1160,7 @@ export function AdminPage() {
         durationDays: Math.max(0, Math.floor(Number(p.durationDays) || 0)),
         price: Math.max(0, Number(p.price) || 0),
         badge: (p.badge || '').trim().slice(0, 30),
-        description: (p.description || '').trim().slice(0, 160),
+        description: (p.description || '').trim().slice(0, 600),
       }));
 
     const cleanGuideVideos: SoftwareGuideVideo[] = softwareForm.guideVideos
@@ -1321,27 +1323,41 @@ export function AdminPage() {
         });
       }
 
-      // Auto-sync bidirectional links & shared license group to selected software versions
-      if (softwareForm.syncLinksTwoWay) {
+      // Auto-sync bidirectional links, shared license group & optional pricing/plans to selected versions
+      if (softwareForm.syncLinksTwoWay || softwareForm.syncPricingAcrossLinked) {
         const allGroupMembers = [docId, ...cleanLinkedIds];
         for (const targetId of cleanLinkedIds) {
           const targetItem = softwareList.find((s) => s.id === targetId);
           if (!targetItem) continue;
-          const nextTargetLinks = Array.from(
-            new Set([
-              ...(targetItem.linkedSoftwareIds || []).filter((lid) => lid !== editingId),
-              ...allGroupMembers,
-            ])
-          )
-            .filter((lid) => lid !== targetId)
-            .slice(0, 10);
 
-          await updateDoc(doc(db, 'software', targetId), {
-            linkedSoftwareIds: nextTargetLinks,
-            ...(cleanLicenseGroupId ? { licenseGroupId: cleanLicenseGroupId } : {}),
+          const patch: Record<string, unknown> = {
             updatedAt: serverTimestamp(),
-          }).catch(() => {});
+          };
+
+          if (softwareForm.syncLinksTwoWay) {
+            const nextTargetLinks = Array.from(
+              new Set([
+                ...(targetItem.linkedSoftwareIds || []).filter((lid) => lid !== editingId),
+                ...allGroupMembers,
+              ])
+            )
+              .filter((lid) => lid !== targetId)
+              .slice(0, 10);
+            patch.linkedSoftwareIds = nextTargetLinks;
+            if (cleanLicenseGroupId) {
+              patch.licenseGroupId = cleanLicenseGroupId;
+            }
+          }
+
+          if (softwareForm.syncPricingAcrossLinked) {
+            Object.assign(patch, pricingFields);
+          }
+
+          await updateDoc(doc(db, 'software', targetId), patch).catch(() => {});
         }
+      }
+
+      if (softwareForm.syncLinksTwoWay) {
 
         // Remove stale back-links from software that were explicitly unchecked
         const removedIds = previousLinkedIds.filter((pid) => !cleanLinkedIds.includes(pid));
@@ -4949,6 +4965,17 @@ export function AdminPage() {
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
+                            <textarea
+                              rows={2}
+                              value={plan.description || ''}
+                              onChange={(e) => {
+                                const next = [...softwareForm.plans];
+                                next[idx] = { ...plan, description: e.target.value };
+                                setSoftwareForm({ ...softwareForm, plans: next });
+                              }}
+                              placeholder="Plan features / benefits (1 per line, e.g. 2 Devices, Priority Support, Free Updates)"
+                              className="sm:col-span-12 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-xs resize-y leading-relaxed"
+                            />
                           </div>
                         ))}
                       </div>
@@ -5493,6 +5520,21 @@ export function AdminPage() {
                       className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
                     />
                     <span>Share 1 License Key across linked versions (no double payment)</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={softwareForm.syncPricingAcrossLinked}
+                      onChange={(e) =>
+                        setSoftwareForm({
+                          ...softwareForm,
+                          syncPricingAcrossLinked: e.target.checked,
+                        })
+                      }
+                      className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                    />
+                    <span>Auto-sync pricing &amp; custom plans to linked versions</span>
                   </label>
 
                   {softwareForm.shareLicenseAcrossLinked && (

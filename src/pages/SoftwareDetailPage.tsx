@@ -130,6 +130,7 @@ export function SoftwareDetailPage() {
   const [unlockChecking, setUnlockChecking] = useState(false);
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [unlockedByKey, setUnlockedByKey] = useState(false);
+  const [showPlansModal, setShowPlansModal] = useState(false);
 
   useEffect(() => {
     if (!id) return;
@@ -509,6 +510,7 @@ export function SoftwareDetailPage() {
 
   const openCheckoutModal = (planId?: string) => {
     if (planId) setSelectedPlanId(planId);
+    setShowPlansModal(false);
     setOrderResult(null);
     setCheckoutError(null);
     setShowCheckoutModal(true);
@@ -862,7 +864,11 @@ export function SoftwareDetailPage() {
                 <>
                   <button
                     type="button"
-                    onClick={() => openCheckoutModal()}
+                    onClick={() =>
+                      item.plans && item.plans.length > 1
+                        ? setShowPlansModal(true)
+                        : openCheckoutModal()
+                    }
                     className="h-11 px-7 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer min-w-[210px]"
                   >
                     <CreditCard className="w-4 h-4" />
@@ -914,7 +920,11 @@ export function SoftwareDetailPage() {
                   {basePrice > 0 && (
                     <button
                       type="button"
-                      onClick={() => openCheckoutModal()}
+                      onClick={() =>
+                        item.plans && item.plans.length > 1
+                          ? setShowPlansModal(true)
+                          : openCheckoutModal()
+                      }
                       className="h-11 px-6 rounded-xl border border-teal-800/30 dark:border-[#10d9a0]/45 bg-[#07262a] hover:bg-[#0b3338] text-[#2ee6b8] dark:bg-[#0c2d33] dark:hover:bg-[#103b42] dark:text-[#2ee6b8] font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
                     >
                       <KeyRound className="w-4 h-4" />
@@ -1108,10 +1118,31 @@ export function SoftwareDetailPage() {
           )}
 
           <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+            {pricingMode !== 'free' &&
+              ((item.plans && item.plans.length > 0) || item.price > 0) && (
+                <button
+                  type="button"
+                  onClick={() => setShowPlansModal(true)}
+                  className="h-9 px-3.5 rounded-xl border border-teal-800/25 dark:border-[#10d9a0]/35 bg-white/85 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8]" />
+                  <span>{t.details.quickNavPlans}</span>
+                  {item.plans && item.plans.length > 0 && (
+                    <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-teal-500/15 text-[#0d9488] dark:bg-[#10d9a0]/20 dark:text-[#2ee6b8] tabular-nums">
+                      {item.plans.length}
+                    </span>
+                  )}
+                </button>
+              )}
+
             {pricingMode !== 'free' && finalPrice > 0 ? (
               <button
                 type="button"
-                onClick={() => openCheckoutModal()}
+                onClick={() =>
+                  item.plans && item.plans.length > 1
+                    ? setShowPlansModal(true)
+                    : openCheckoutModal()
+                }
                 className="h-9 px-4 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 <CreditCard className="w-3.5 h-3.5" />
@@ -1145,94 +1176,6 @@ export function SoftwareDetailPage() {
           </div>
         </div>
       </nav>
-
-      {/* Dynamic Subscription Packages Strip */}
-      {pricingMode !== 'free' && item.plans && item.plans.length > 0 && (
-        <section className="rounded-2xl border border-teal-900/15 dark:border-teal-500/20 bg-[#f2faf8]/92 dark:bg-[#081a1f]/92 backdrop-blur-xs p-5 sm:p-6 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <h2 className="font-display text-base sm:text-lg font-bold text-[#062326] dark:text-white flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-[#0d9488] dark:text-[#2ee6b8]" />
-                {t.details.plansTitle}
-              </h2>
-              <p className="text-xs text-[#2c595d] dark:text-teal-200/70 mt-0.5">
-                {t.details.plansSubtitle}
-              </p>
-            </div>
-            {item.maxDevices && (
-              <span className="text-xs font-mono text-[#184549] dark:text-teal-200/80 bg-[#dff0ec] dark:bg-[#0d262d] px-2.5 py-1 rounded-lg self-start sm:self-auto">
-                Up to {item.maxDevices} device{item.maxDevices > 1 ? 's' : ''}
-              </span>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-            {item.plans.map((plan) => {
-              const isSelected = selectedPlan?.id === plan.id;
-              return (
-                <div
-                  key={plan.id}
-                  onClick={() => setSelectedPlanId(plan.id)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      setSelectedPlanId(plan.id);
-                    }
-                  }}
-                  className={`rounded-xl border p-4 flex flex-col justify-between gap-3 transition-all cursor-pointer ${
-                    isSelected
-                      ? 'border-[#0d9488] dark:border-[#10d9a0] bg-white/95 dark:bg-[#0c262d] shadow-md shadow-teal-950/5 ring-1 ring-[#0d9488]/40 dark:ring-[#10d9a0]/40'
-                      : 'border-teal-900/15 dark:border-teal-500/20 bg-white/60 dark:bg-[#061519]/70 hover:border-teal-700/35 dark:hover:border-teal-400/35'
-                  }`}
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-display font-bold text-sm text-[#062326] dark:text-white">
-                        {plan.name}
-                      </span>
-                      {plan.badge && (
-                        <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded bg-teal-500/15 text-teal-800 dark:bg-[#10d9a0]/20 dark:text-[#2ee6b8]">
-                          {plan.badge}
-                        </span>
-                      )}
-                    </div>
-                    <p className="font-mono text-2xl font-bold text-[#062326] dark:text-[#2ee6b8] tabular-nums">
-                      {currencySymbol}{plan.price}
-                    </p>
-                    <p className="text-xs font-mono text-[#2c595d] dark:text-teal-200/70">
-                      {plan.durationDays > 0
-                        ? `${plan.durationDays} ${t.details.daysLabel}`
-                        : t.details.lifetimeLabel}
-                    </p>
-                    {plan.description && (
-                      <p className="text-xs text-[#1e4347] dark:text-slate-300 pt-1">
-                        {plan.description}
-                      </p>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      openCheckoutModal(plan.id);
-                    }}
-                    className={`w-full h-9 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950'
-                        : 'bg-[#d6ede7] hover:bg-[#c3e2da] text-[#062326] dark:bg-[#11333b] dark:hover:bg-[#16424c] dark:text-teal-100'
-                    }`}
-                  >
-                    {pricingMode === 'paid_download' ? t.details.buyAndDownload : t.details.buyLicense}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
 
       {/* Main 2-Column Content */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
@@ -1488,6 +1431,150 @@ export function SoftwareDetailPage() {
           )}
         </aside>
       </div>
+
+      {/* Professional Subscription Plans Modal (opened from quick-nav Plans button or multi-plan Buy buttons) */}
+      {showPlansModal && pricingMode !== 'free' && (() => {
+        const displayPlans: SubscriptionPlan[] =
+          item.plans && item.plans.length > 0
+            ? item.plans
+            : item.price > 0
+            ? [
+                {
+                  id: 'standard',
+                  name: 'Standard License',
+                  durationDays: 365,
+                  price: Number(item.price),
+                },
+              ]
+            : [];
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-start sm:items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setShowPlansModal(false)}
+          >
+            <div
+              className={`w-full rounded-2xl border border-teal-900/20 dark:border-teal-500/25 bg-[#f7fcfa] dark:bg-[#07181c] shadow-2xl overflow-hidden my-4 ${
+                displayPlans.length >= 3
+                  ? 'max-w-4xl'
+                  : displayPlans.length === 2
+                  ? 'max-w-2xl'
+                  : 'max-w-md'
+              }`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3 px-5 sm:px-6 py-4 border-b border-teal-900/15 dark:border-teal-500/20 bg-[#e8f5f1] dark:bg-[#0a2228]">
+                <div className="space-y-0.5 min-w-0">
+                  <h2 className="font-display text-lg font-bold text-[#062326] dark:text-white flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-[#0d9488] dark:text-[#2ee6b8] shrink-0" />
+                    <span>{t.details.plansTitle}</span>
+                  </h2>
+                  <p className="text-xs text-[#2c595d] dark:text-teal-200/75">
+                    {item.name} · {t.details.plansSubtitle}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {item.maxDevices ? (
+                    <span className="hidden sm:inline-flex text-[11px] font-mono font-semibold text-[#184549] dark:text-teal-200/80 bg-[#dff0ec] dark:bg-[#0d262d] px-2.5 py-1 rounded-lg">
+                      Up to {item.maxDevices} device{item.maxDevices > 1 ? 's' : ''}
+                    </span>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => setShowPlansModal(false)}
+                    aria-label="Close plans dialog"
+                    className="h-8 w-8 rounded-lg border border-teal-900/15 dark:border-teal-500/25 flex items-center justify-center text-[#184549] dark:text-teal-200 hover:bg-teal-900/5 dark:hover:bg-[#0d272e] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-5 sm:p-6">
+                <div
+                  className={`grid grid-cols-1 gap-4 ${
+                    displayPlans.length === 2
+                      ? 'sm:grid-cols-2'
+                      : displayPlans.length >= 3
+                      ? 'sm:grid-cols-2 lg:grid-cols-3'
+                      : ''
+                  }`}
+                >
+                  {displayPlans.map((plan) => {
+                    const isSelected = selectedPlan?.id === plan.id;
+                    const featureLines = (plan.description || '')
+                      .split('\n')
+                      .map((line) => line.replace(/^[-•*✓✔]\s*/, '').trim())
+                      .filter(Boolean);
+                    return (
+                      <div
+                        key={plan.id}
+                        className={`rounded-2xl border-2 p-5 flex flex-col justify-between gap-4 transition-all ${
+                          isSelected
+                            ? 'border-[#0d9488] dark:border-[#10d9a0] bg-white dark:bg-[#0c262d] shadow-md shadow-teal-950/10'
+                            : 'border-teal-900/15 dark:border-teal-500/20 bg-white/80 dark:bg-[#061519]/80 hover:border-teal-700/40'
+                        }`}
+                      >
+                        <div className="space-y-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <h3 className="font-display text-base font-bold text-[#062326] dark:text-white">
+                                {plan.name}
+                              </h3>
+                              <p className="font-mono text-xs text-[#2c595d] dark:text-teal-200/70 mt-0.5">
+                                {plan.durationDays > 0
+                                  ? `${plan.durationDays} ${t.details.daysLabel}`
+                                  : t.details.lifetimeLabel}
+                              </p>
+                            </div>
+                            {plan.badge && (
+                              <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded-md bg-teal-500/15 text-teal-800 dark:bg-[#10d9a0]/20 dark:text-[#2ee6b8] shrink-0">
+                                {plan.badge}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="pt-2 border-t border-teal-900/10 dark:border-teal-500/15">
+                            <p className="font-mono text-3xl font-extrabold text-[#062326] dark:text-[#2ee6b8] tabular-nums">
+                              {currencySymbol}{plan.price}
+                            </p>
+                          </div>
+
+                          {featureLines.length > 0 && (
+                            <ul className="space-y-2 pt-1">
+                              {featureLines.map((feat, fIdx) => (
+                                <li
+                                  key={`${plan.id}-f-${fIdx}`}
+                                  className="flex items-start gap-2 text-xs text-[#1e4347] dark:text-slate-200 leading-relaxed"
+                                >
+                                  <Check className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8] shrink-0 mt-0.5 stroke-[2.5]" />
+                                  <span>{feat}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => openCheckoutModal(plan.id)}
+                          className="w-full h-10 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <CreditCard className="w-3.5 h-3.5" />
+                          <span>
+                            {pricingMode === 'paid_download'
+                              ? t.details.buyAndDownload
+                              : t.details.buyLicense}
+                          </span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* bKash / Nagad Checkout & Instant License Modal */}
       {showCheckoutModal && (
