@@ -176,3 +176,36 @@ export interface PaymentDisplaySettings {
   paymentNote: string;
   defaultGraceHours: number;
 }
+
+export type StaffRole = 'owner' | 'moderator';
+
+export interface ModeratorRecord {
+  uid: string;
+  email: string;
+  displayName?: string;
+  role: 'moderator';
+  active: boolean;
+  createdBy?: string;
+  createdAt?: Timestamp | Date | string;
+  updatedAt?: Timestamp | Date | string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  action: string;
+  targetType: 'software' | 'order' | 'license' | 'coupon' | 'sms';
+  targetId: string;
+  targetLabel: string;
+  actorUid: string;
+  actorEmail: string;
+  actorRole: StaffRole;
+  beforeJson?: string;
+  afterJson?: string;
+  note?: string;
+  reviewed: boolean;
+  reviewedBy?: string;
+  reviewedAtMs?: number;
+  restoredAtMs?: number;
+  createdAt?: Timestamp | Date | string;
+}
+

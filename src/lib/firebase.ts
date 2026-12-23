@@ -17,7 +17,21 @@ const firebaseConfig = {
 
 const databaseId = import.meta.env.VITE_FIREBASE_DATABASE_ID || appletConfig.firestoreDatabaseId;
 
-export const ADMIN_EMAIL = (import.meta.env.VITE_ADMIN_EMAIL || 'obaedulhaque19@gmail.com').toLowerCase();
+export const OWNER_EMAILS: string[] = Array.from(
+  new Set(
+    [
+      'obaedulhaque19@gmail.com',
+      'toolpotro.allsoftware.service@gmail.com',
+      ...(import.meta.env.VITE_ADMIN_EMAIL
+        ? String(import.meta.env.VITE_ADMIN_EMAIL)
+            .split(',')
+            .map((e) => e.trim().toLowerCase())
+            .filter(Boolean)
+        : []),
+    ].map((e) => e.toLowerCase())
+  )
+);
+export const ADMIN_EMAIL = OWNER_EMAILS[0];
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);

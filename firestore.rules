@@ -33,11 +33,23 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isOwner() {
+      return isVerifiedUser() && request.auth.token.email in [
+        'obaedulhaque19@gmail.com',
+        'toolpotro.allsoftware.service@gmail.com'
+      ];
+    }
+
+    function isModerator() {
+      return isSignedIn() &&
+        request.auth.token.firebase.sign_in_provider == 'password' &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'moderator' &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true;
+    }
+
     function isAdmin() {
-      return isVerifiedUser() && (
-        request.auth.token.email == 'obaedulhaque19@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return isOwner() || isModerator();
     }
 
     // -------------------------------------------------------------------------
@@ -276,6 +288,49 @@ service cloud.firestore {
         (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role', 'active', 'createdAt']) &&
+        data.keys().hasOnly([
+          'email', 'displayName', 'role', 'active', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 80)) &&
+        data.role in ['moderator', 'admin'] &&
+        data.active is bool &&
+        (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 200)) &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+        'action', 'targetType', 'targetId', 'targetLabel',
+        'actorUid', 'actorEmail', 'actorRole', 'reviewed', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'action', 'targetType', 'targetId', 'targetLabel',
+        'actorUid', 'actorEmail', 'actorRole',
+        'beforeJson', 'afterJson', 'note',
+        'reviewed', 'reviewedBy', 'reviewedAtMs', 'restoredAtMs',
+        'createdAt'
+      ]) &&
+      data.action is string && data.action.size() >= 1 && data.action.size() <= 60 &&
+      data.targetType in ['software', 'order', 'license', 'coupon', 'sms'] &&
+      data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+      data.targetLabel is string && data.targetLabel.size() >= 1 && data.targetLabel.size() <= 160 &&
+      data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+      data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 200 &&
+      data.actorRole in ['owner', 'moderator'] &&
+      (!('beforeJson' in data) || (data.beforeJson is string && data.beforeJson.size() <= 200000)) &&
+      (!('afterJson' in data) || (data.afterJson is string && data.afterJson.size() <= 200000)) &&
+      (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
+      data.reviewed is bool &&
+      (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 200)) &&
+      (!('reviewedAtMs' in data) || (data.reviewedAtMs is int && data.reviewedAtMs >= 0)) &&
+      (!('restoredAtMs' in data) || (data.restoredAtMs is int && data.restoredAtMs >= 0)) &&
+      data.createdAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Collection Rules
     // -------------------------------------------------------------------------
@@ -301,7 +356,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin() && isValidId(softwareId);
+      allow delete: if isOwner() && isValidId(softwareId);
     }
 
     match /coupons/{couponId} {
@@ -327,7 +382,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin() && isValidId(couponId);
+      allow delete: if isOwner() && isValidId(couponId);
     }
 
     match /downloadEvents/{eventId} {
@@ -337,12 +392,12 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         exists(/databases/$(database)/documents/software/$(incoming().softwareId));
       allow update: if false;
-      allow delete: if isAdmin() && isValidId(eventId);
+      allow delete: if isOwner() && isValidId(eventId);
     }
 
     match /orders/{orderId} {
       allow get, list: if isAdmin();
-      allow create: if isAdmin() &&
+      allow create: if isOwner() &&
         isValidId(orderId) &&
         isValidOrder(incoming()) &&
         incoming().orderId == orderId &&
@@ -355,13 +410,13 @@ service cloud.firestore {
         incoming().orderId == existing().orderId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time;
-      allow delete: if isAdmin() && isValidId(orderId);
+      allow delete: if isOwner() && isValidId(orderId);
     }
 
     match /licenses/{licenseKey} {
       allow get: if isValidLicenseKey(licenseKey);
       allow list: if isAdmin();
-      allow create: if isAdmin() &&
+      allow create: if isOwner() &&
         isValidLicenseKey(licenseKey) &&
         isValidLicense(incoming()) &&
         incoming().licenseKey == licenseKey &&
@@ -388,7 +443,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['boundDevices', 'updatedAt'])
           )
         );
-      allow delete: if isAdmin() && isValidLicenseKey(licenseKey);
+      allow delete: if isOwner() && isValidLicenseKey(licenseKey);
     }
 
     match /smsTransactions/{trxId} {
@@ -403,22 +458,36 @@ service cloud.firestore {
         isValidSmsTransaction(incoming()) &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time;
-      allow delete: if isAdmin() && isValidId(trxId);
+      allow delete: if isOwner() && isValidId(trxId);
     }
 
     match /admins/{adminId} {
-      allow get: if isValidId(adminId) && (isAdmin() || (isVerifiedUser() && request.auth.uid == adminId));
-      allow list: if isAdmin();
-      allow create, update, delete: if isAdmin() && isValidId(adminId);
+      allow get: if isValidId(adminId) && (isOwner() || (isSignedIn() && request.auth.uid == adminId));
+      allow list: if isOwner();
+      allow create, update: if isOwner() && isValidId(adminId) && isValidAdminUser(incoming());
+      allow delete: if isOwner() && isValidId(adminId);
+    }
+
+    match /auditLogs/{logId} {
+      allow get, list, delete: if isOwner();
+      allow update: if isOwner() && isValidId(logId) && isValidAuditLog(incoming());
+      allow create: if isValidId(logId) &&
+        isModerator() &&
+        isValidAuditLog(incoming()) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().actorEmail == request.auth.token.email &&
+        incoming().actorRole == 'moderator' &&
+        incoming().reviewed == false &&
+        incoming().createdAt == request.time;
     }
 
     match /settings/{settingId} {
       allow get, list: if isValidId(settingId);
-      allow create, update: if isAdmin() &&
+      allow create, update: if isOwner() &&
         isValidId(settingId) &&
         isValidSettings(incoming()) &&
         (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
-      allow delete: if isAdmin() && isValidId(settingId);
+      allow delete: if isOwner() && isValidId(settingId);
     }
   }
 }

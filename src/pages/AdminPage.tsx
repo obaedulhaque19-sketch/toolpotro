@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  addDoc,
   collection,
   deleteDoc,
   doc,
@@ -27,7 +28,9 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  Eye,
   Globe,
+  History,
   KeyRound,
   Laptop,
   Link2,
@@ -48,18 +51,25 @@ import {
   Trash2,
   Unlock,
   Upload,
+  UserPlus,
+  Users,
   Video,
   Image as ImageIcon,
   FileArchive,
   X,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, OperationType, OWNER_EMAILS } from '../lib/firebase';
 import { seedStarterCatalog } from '../lib/seedData';
 import { useApp } from '../context/AppContext';
 import { PlatformIcon } from '../components/PlatformIcon';
 import { extractYouTubeVideoId } from '../utils/youtube';
 import { optimizeImageToWebP } from '../utils/imageOptimize';
+import {
+  parseInstallGuideSteps,
+  serializeInstallGuideSteps,
+} from '../utils/installGuide';
 import type {
+  AuditLogEntry,
   CouponCode,
   CouponScope,
   CurrencyCode,
@@ -67,6 +77,7 @@ import type {
   DownloadEvent,
   LicenseRecord,
   LicenseStatus,
+  ModeratorRecord,
   PaymentOrder,
   SmsTransaction,
   SoftwareCategory,
@@ -85,7 +96,8 @@ type AdminTab =
   | 'analytics'
   | 'heroBanner'
   | 'seoSettings'
-  | 'licenses';
+  | 'licenses'
+  | 'team';
 
 const DEFAULT_CONTACT_EMAIL = 'obaedulhaque19@gmail.com';
 const DEFAULT_FACEBOOK_URL = 'https://www.facebook.com/toolpotro';
@@ -136,6 +148,8 @@ export function AdminPage() {
     t,
     user,
     isAdmin,
+    isOwner,
+    staffRole,
     authLoading,
     signInWithGoogle,
     signInWithEmail,
@@ -201,10 +215,27 @@ export function AdminPage() {
   });
   const [savingLicenseEdit, setSavingLicenseEdit] = useState(false);
 
+  // Owner-Only Team (Moderators) & Silent Audit Log State
+  const [moderators, setModerators] = useState<ModeratorRecord[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [auditFilter, setAuditFilter] = useState<'all' | 'unreviewed' | 'reviewed'>('all');
+  const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
+  const [modForm, setModForm] = useState({ displayName: '', email: '', password: '' });
+  const [modSubmitting, setModSubmitting] = useState(false);
+  const [modFeedback, setModFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [resetPwUid, setResetPwUid] = useState<string | null>(null);
+  const [resetPwValue, setResetPwValue] = useState('');
+  const [busyModUid, setBusyModUid] = useState<string | null>(null);
+  const [busyLogId, setBusyLogId] = useState<string | null>(null);
+
   // Software Modal State
   const [showSoftwareModal, setShowSoftwareModal] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [softwareForm, setSoftwareForm] = useState(EMPTY_SOFTWARE_FORM);
+  const [guideStepsDraft, setGuideStepsDraft] = useState<string[]>([]);
   const [savingSoftware, setSavingSoftware] = useState(false);
   const [packageUploadProgress, setPackageUploadProgress] = useState<number | null>(null);
   const [imageUploadProgress, setImageUploadProgress] = useState<number | null>(null);
@@ -304,7 +335,7 @@ export function AdminPage() {
   };
 
   const deleteGitHubAssets = async (urls: string[]) => {
-    if (!user) return;
+    if (!user || !isOwner) return;
     const uniqueGitHubUrls = Array.from(
       new Set(
         urls
@@ -343,6 +374,53 @@ export function AdminPage() {
       });
     } catch {
       // Non-fatal: cache still refreshes automatically after TTL
+    }
+  };
+
+  const toAuditJson = (obj: unknown): string | undefined => {
+    if (!obj || typeof obj !== 'object') return undefined;
+    try {
+      const cleaned = JSON.stringify(obj, (key, val) => {
+        if (key === 'createdAt' || key === 'updatedAt' || key === 'id') return undefined;
+        return val;
+      });
+      if (!cleaned || cleaned === '{}') return undefined;
+      return cleaned.slice(0, 195000);
+    } catch {
+      return undefined;
+    }
+  };
+
+  // Silently appends immutable audit logs for moderator actions (owners only can read/review/restore)
+  const logModeratorAction = async (entry: {
+    action: string;
+    targetType: AuditLogEntry['targetType'];
+    targetId: string;
+    targetLabel: string;
+    before?: unknown;
+    after?: unknown;
+    note?: string;
+  }) => {
+    if (!user || staffRole !== 'moderator') return;
+    try {
+      const beforeJson = toAuditJson(entry.before);
+      const afterJson = toAuditJson(entry.after);
+      await addDoc(collection(db, 'auditLogs'), {
+        action: entry.action.slice(0, 60),
+        targetType: entry.targetType,
+        targetId: String(entry.targetId || 'unknown').slice(0, 128),
+        targetLabel: String(entry.targetLabel || entry.targetId || 'Item').slice(0, 160),
+        actorUid: user.uid,
+        actorEmail: (user.email || '').toLowerCase(),
+        actorRole: 'moderator',
+        ...(beforeJson ? { beforeJson } : {}),
+        ...(afterJson ? { afterJson } : {}),
+        ...(entry.note ? { note: entry.note.slice(0, 500) } : {}),
+        reviewed: false,
+        createdAt: serverTimestamp(),
+      });
+    } catch {
+      // Never disrupt primary workflow if audit write fails
     }
   };
 
@@ -561,6 +639,44 @@ export function AdminPage() {
       (err) => handleFirestoreError(err, OperationType.LIST, 'smsTransactions')
     );
 
+    let unsubAdmins: (() => void) | null = null;
+    let unsubAuditLogs: (() => void) | null = null;
+
+    if (isOwner) {
+      unsubAdmins = onSnapshot(
+        collection(db, 'admins'),
+        (snap) => {
+          setModerators(
+            snap.docs.map((d) => ({
+              uid: d.id,
+              ...(d.data() as Omit<ModeratorRecord, 'uid'>),
+            }))
+          );
+        },
+        () => {}
+      );
+
+      const logsQuery = query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'));
+      unsubAuditLogs = onSnapshot(
+        logsQuery,
+        (snap) => {
+          setAuditLogs(
+            snap.docs.slice(0, 100).map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<AuditLogEntry, 'id'>),
+            }))
+          );
+        },
+        () => {}
+      );
+    } else {
+      setModerators([]);
+      setAuditLogs([]);
+      setActiveTab((prev) =>
+        prev === 'heroBanner' || prev === 'seoSettings' || prev === 'team' ? 'software' : prev
+      );
+    }
+
     return () => {
       unsubSoftware();
       unsubCoupons();
@@ -572,8 +688,10 @@ export function AdminPage() {
       unsubOrders();
       unsubLicenses();
       unsubSms();
+      if (unsubAdmins) unsubAdmins();
+      if (unsubAuditLogs) unsubAuditLogs();
     };
-  }, [isAdmin]);
+  }, [isAdmin, isOwner]);
 
   const loadWebhookStatus = useCallback(async () => {
     if (!user || !isAdmin) return;
@@ -870,6 +988,7 @@ export function AdminPage() {
     originalSoftwareAssetsRef.current = [];
     sessionSoftwareUploadsRef.current = [];
     setSoftwareForm(EMPTY_SOFTWARE_FORM);
+    setGuideStepsDraft([]);
     setShowSoftwareModal(true);
   };
 
@@ -918,6 +1037,7 @@ export function AdminPage() {
         typeof item.maxTransfersPerMonth === 'number' ? item.maxTransfersPerMonth : 3,
       featured: item.featured,
     });
+    setGuideStepsDraft(parseInstallGuideSteps(item.installGuide));
     setShowSoftwareModal(true);
   };
 
@@ -1107,7 +1227,7 @@ export function AdminPage() {
           downloadUrl: softwareForm.downloadUrl.trim(),
           thumbnailUrl: softwareForm.thumbnailUrl.trim(),
           screenshots: softwareForm.screenshots,
-          installGuide: softwareForm.installGuide.trim(),
+          installGuide: serializeInstallGuideSteps(guideStepsDraft),
           guideVideos: cleanGuideVideos,
           linkedSoftwareIds: cleanLinkedIds,
           licenseGroupId: cleanLicenseGroupId,
@@ -1130,7 +1250,7 @@ export function AdminPage() {
           downloadUrl: softwareForm.downloadUrl.trim(),
           thumbnailUrl: softwareForm.thumbnailUrl.trim(),
           screenshots: softwareForm.screenshots,
-          installGuide: softwareForm.installGuide.trim(),
+          installGuide: serializeInstallGuideSteps(guideStepsDraft),
           guideVideos: cleanGuideVideos,
           linkedSoftwareIds: cleanLinkedIds,
           licenseGroupId: cleanLicenseGroupId,
@@ -1187,7 +1307,7 @@ export function AdminPage() {
           downloadUrl: softwareForm.downloadUrl.trim(),
           thumbnailUrl: softwareForm.thumbnailUrl.trim(),
           screenshots: softwareForm.screenshots,
-          installGuide: softwareForm.installGuide.trim(),
+          installGuide: serializeInstallGuideSteps(guideStepsDraft),
           guideVideos: cleanGuideVideos,
           linkedSoftwareIds: cleanLinkedIds,
           licenseGroupId: cleanLicenseGroupId,
@@ -1255,9 +1375,39 @@ export function AdminPage() {
         const trimmed = url.trim();
         return trimmed && !finalKeptSet.has(trimmed) && !referencedElsewhere.has(trimmed);
       });
-      if (orphanedUrls.length > 0) {
+      if (orphanedUrls.length > 0 && isOwner) {
         void deleteGitHubAssets(orphanedUrls);
       }
+
+      const savedSnapshot = {
+        name: softwareForm.name.trim(),
+        slug: cleanSlug,
+        tagline: softwareForm.tagline.trim(),
+        description: softwareForm.description.trim(),
+        category: softwareForm.category,
+        platform: softwareForm.platform,
+        fileType: softwareForm.fileType,
+        version: softwareForm.version.trim(),
+        fileSize: softwareForm.fileSize.trim(),
+        downloadUrl: softwareForm.downloadUrl.trim(),
+        thumbnailUrl: softwareForm.thumbnailUrl.trim(),
+        screenshots: softwareForm.screenshots,
+        installGuide: serializeInstallGuideSteps(guideStepsDraft),
+        guideVideos: cleanGuideVideos,
+        linkedSoftwareIds: cleanLinkedIds,
+        licenseGroupId: cleanLicenseGroupId,
+        ...pricingFields,
+        featured: Boolean(softwareForm.featured),
+      };
+      const prevSw = editingId ? softwareList.find((s) => s.id === editingId) : undefined;
+      void logModeratorAction({
+        action: editingId ? 'software_update' : 'software_create',
+        targetType: 'software',
+        targetId: cleanSlug,
+        targetLabel: softwareForm.name.trim() || cleanSlug,
+        before: prevSw,
+        after: savedSnapshot,
+      });
 
       void invalidateServerLicenseCache(undefined, true);
       sessionSoftwareUploadsRef.current = [];
@@ -1276,6 +1426,14 @@ export function AdminPage() {
       await updateDoc(doc(db, 'software', item.id), {
         status: nextStatus,
         updatedAt: serverTimestamp(),
+      });
+      void logModeratorAction({
+        action: nextStatus === 'archived' ? 'software_archive' : 'software_restore',
+        targetType: 'software',
+        targetId: item.id,
+        targetLabel: item.name,
+        before: { status: item.status },
+        after: { status: nextStatus },
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `software/${item.id}`);
@@ -1306,7 +1464,7 @@ export function AdminPage() {
     if (cleanCode.length < 2) return;
     setSavingCoupon(true);
     try {
-      await setDoc(doc(db, 'coupons', cleanCode), {
+      const couponPayload = {
         code: cleanCode,
         discountType: couponForm.discountType,
         discountValue: Number(couponForm.discountValue),
@@ -1318,6 +1476,25 @@ export function AdminPage() {
         active: true,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
+      };
+      const existingCoupon = coupons.find((c) => c.id === cleanCode);
+      await setDoc(doc(db, 'coupons', cleanCode), couponPayload);
+      void logModeratorAction({
+        action: existingCoupon ? 'coupon_update' : 'coupon_create',
+        targetType: 'coupon',
+        targetId: cleanCode,
+        targetLabel: cleanCode,
+        before: existingCoupon,
+        after: {
+          code: cleanCode,
+          discountType: couponPayload.discountType,
+          discountValue: couponPayload.discountValue,
+          scope: couponPayload.scope,
+          targetSoftwareIds: couponPayload.targetSoftwareIds,
+          expiryDate: couponPayload.expiryDate,
+          usageLimit: couponPayload.usageLimit,
+          active: true,
+        },
       });
       setCouponForm(EMPTY_COUPON_FORM);
       setShowCouponModal(false);
@@ -1334,12 +1511,21 @@ export function AdminPage() {
         active: !c.active,
         updatedAt: serverTimestamp(),
       });
+      void logModeratorAction({
+        action: c.active ? 'coupon_disable' : 'coupon_enable',
+        targetType: 'coupon',
+        targetId: c.id,
+        targetLabel: c.code,
+        before: { active: c.active },
+        after: { active: !c.active },
+      });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `coupons/${c.id}`);
     }
   };
 
   const handleDeleteCoupon = async (id: string) => {
+    if (!isOwner) return;
     try {
       await deleteDoc(doc(db, 'coupons', id));
     } catch (err) {
@@ -1508,6 +1694,14 @@ export function AdminPage() {
       if (order.licenseKey) {
         void invalidateServerLicenseCache(order.licenseKey);
       }
+      void logModeratorAction({
+        action: `order_${nextStatus}`,
+        targetType: 'order',
+        targetId: order.orderId,
+        targetLabel: `${order.softwareName} (${order.licenseKey || order.trxId})`,
+        before: { status: order.status, licenseKey: order.licenseKey || '' },
+        after: { status: nextStatus, licenseKey: order.licenseKey || '' },
+      });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `orders/${order.orderId}`);
     }
@@ -1572,6 +1766,18 @@ export function AdminPage() {
         updatedAt: serverTimestamp(),
       });
       void invalidateServerLicenseCache(lic.licenseKey);
+      void logModeratorAction({
+        action: 'license_reset_devices',
+        targetType: 'license',
+        targetId: docId,
+        targetLabel: lic.licenseKey,
+        before: {
+          boundDevices: lic.boundDevices || [],
+          transferCount: lic.transferCount || 0,
+          transferWindowStartMs: lic.transferWindowStartMs || 0,
+        },
+        after: { boundDevices: [], transferCount: 0 },
+      });
       showLicenseBanner('success', `Devices & monthly transfer counter reset for ${lic.licenseKey}`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `licenses/${docId}`);
@@ -1599,6 +1805,14 @@ export function AdminPage() {
       }
       await batch.commit();
       void invalidateServerLicenseCache(lic.licenseKey);
+      void logModeratorAction({
+        action: days === 0 ? 'license_lifetime' : `license_extend_${days}d`,
+        targetType: 'license',
+        targetId: docId,
+        targetLabel: lic.licenseKey,
+        before: { expiresAtMs: Number(lic.expiresAtMs || 0), orderId: lic.orderId || '' },
+        after: { expiresAtMs: nextExpiresAtMs, orderId: lic.orderId || '' },
+      });
       showLicenseBanner(
         'success',
         days === 0
@@ -1629,6 +1843,14 @@ export function AdminPage() {
       }
       await batch.commit();
       void invalidateServerLicenseCache(lic.licenseKey);
+      void logModeratorAction({
+        action: `license_${nextStatus}`,
+        targetType: 'license',
+        targetId: docId,
+        targetLabel: lic.licenseKey,
+        before: { status: lic.status, orderId: lic.orderId || '' },
+        after: { status: nextStatus, orderId: lic.orderId || '' },
+      });
       showLicenseBanner('success', `${lic.licenseKey} marked as ${nextStatus}`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `licenses/${docId}`);
@@ -1692,12 +1914,276 @@ export function AdminPage() {
       }
       await batch.commit();
       void invalidateServerLicenseCache(editingLicense.licenseKey);
+      void logModeratorAction({
+        action: 'license_edit',
+        targetType: 'license',
+        targetId: docId,
+        targetLabel: editingLicense.licenseKey,
+        before: {
+          status: editingLicense.status,
+          expiresAtMs: Number(editingLicense.expiresAtMs || 0),
+          maxDevices: Number(editingLicense.maxDevices || 1),
+          maxTransfersPerMonth: getEffectiveTransferStats(editingLicense).maxTransfers,
+          orderId: editingLicense.orderId || '',
+        },
+        after: {
+          status: licenseEditForm.status,
+          expiresAtMs: nextExpiresAtMs,
+          maxDevices: nextMaxDevices,
+          maxTransfersPerMonth: nextMaxTransfers,
+          orderId: editingLicense.orderId || '',
+        },
+      });
       showLicenseBanner('success', `Updated license ${editingLicense.licenseKey}`);
       setEditingLicense(null);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `licenses/${docId}`);
     } finally {
       setSavingLicenseEdit(false);
+    }
+  };
+
+  // Owner-Only Moderator Management Handlers
+  const showModBanner = (type: 'success' | 'error', message: string) => {
+    setModFeedback({ type, message });
+    setTimeout(() => setModFeedback(null), 4000);
+  };
+
+  const handleCreateModerator = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !isOwner) return;
+    setModSubmitting(true);
+    setModFeedback(null);
+    try {
+      const idToken = await user.getIdToken();
+      const resp = await fetch('/api/admin/moderators', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          displayName: modForm.displayName.trim(),
+          email: modForm.email.trim().toLowerCase(),
+          password: modForm.password,
+        }),
+      });
+      const data = (await resp.json()) as { error?: string; email?: string };
+      if (!resp.ok) {
+        showModBanner('error', data.error || 'Failed to add moderator.');
+        return;
+      }
+      setModForm({ displayName: '', email: '', password: '' });
+      showModBanner(
+        'success',
+        `Moderator ${data.email} added! They must sign in using Email & Password (Google login is blocked).`
+      );
+    } catch {
+      showModBanner('error', 'Network error creating moderator account.');
+    } finally {
+      setModSubmitting(false);
+    }
+  };
+
+  const handleToggleModeratorActive = async (mod: ModeratorRecord) => {
+    if (!user || !isOwner) return;
+    setBusyModUid(mod.uid);
+    try {
+      const idToken = await user.getIdToken();
+      const resp = await fetch(`/api/admin/moderators/${encodeURIComponent(mod.uid)}`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ active: !mod.active }),
+      });
+      const data = (await resp.json()) as { error?: string };
+      if (!resp.ok) {
+        showModBanner('error', data.error || 'Failed to update moderator status.');
+        return;
+      }
+      showModBanner(
+        'success',
+        !mod.active ? `${mod.email} re-enabled.` : `${mod.email} disabled immediately.`
+      );
+    } catch {
+      showModBanner('error', 'Network error updating moderator.');
+    } finally {
+      setBusyModUid(null);
+    }
+  };
+
+  const handleResetModeratorPassword = async (mod: ModeratorRecord) => {
+    if (!user || !isOwner || resetPwValue.length < 6) {
+      showModBanner('error', 'Password must be at least 6 characters.');
+      return;
+    }
+    setBusyModUid(mod.uid);
+    try {
+      const idToken = await user.getIdToken();
+      const resp = await fetch(`/api/admin/moderators/${encodeURIComponent(mod.uid)}`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ password: resetPwValue }),
+      });
+      const data = (await resp.json()) as { error?: string };
+      if (!resp.ok) {
+        showModBanner('error', data.error || 'Failed to reset password.');
+        return;
+      }
+      setResetPwUid(null);
+      setResetPwValue('');
+      showModBanner('success', `Password updated for ${mod.email}.`);
+    } catch {
+      showModBanner('error', 'Network error resetting password.');
+    } finally {
+      setBusyModUid(null);
+    }
+  };
+
+  const handleRemoveModerator = async (mod: ModeratorRecord) => {
+    if (!user || !isOwner) return;
+    setBusyModUid(mod.uid);
+    try {
+      const idToken = await user.getIdToken();
+      const resp = await fetch(`/api/admin/moderators/${encodeURIComponent(mod.uid)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      const data = (await resp.json()) as { error?: string };
+      if (!resp.ok) {
+        showModBanner('error', data.error || 'Failed to remove moderator.');
+        return;
+      }
+      showModBanner('success', `Moderator ${mod.email} removed permanently.`);
+    } catch {
+      showModBanner('error', 'Network error removing moderator.');
+    } finally {
+      setBusyModUid(null);
+    }
+  };
+
+  // Owner-Only Audit Log Review & 1-Click Restore Handlers
+  const handleMarkLogReviewed = async (log: AuditLogEntry) => {
+    if (!isOwner || !user) return;
+    setBusyLogId(log.id);
+    try {
+      await updateDoc(doc(db, 'auditLogs', log.id), {
+        reviewed: true,
+        reviewedBy: (user.email || '').toLowerCase(),
+        reviewedAtMs: Date.now(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `auditLogs/${log.id}`);
+    } finally {
+      setBusyLogId(null);
+    }
+  };
+
+  const handleDeleteAuditLog = async (log: AuditLogEntry) => {
+    if (!isOwner) return;
+    setBusyLogId(log.id);
+    try {
+      await deleteDoc(doc(db, 'auditLogs', log.id));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `auditLogs/${log.id}`);
+    } finally {
+      setBusyLogId(null);
+    }
+  };
+
+  const handleRestoreAuditLog = async (log: AuditLogEntry) => {
+    if (!isOwner || !user) return;
+    setBusyLogId(log.id);
+    try {
+      const beforeObj = log.beforeJson
+        ? (JSON.parse(log.beforeJson) as Record<string, unknown>)
+        : null;
+
+      if (log.targetType === 'software') {
+        if (!beforeObj) {
+          // Was a newly created software item — confirm removal
+          await deleteDoc(doc(db, 'software', log.targetId));
+          showModBanner('success', `Reverted creation: deleted software "${log.targetLabel}".`);
+        } else {
+          await updateDoc(doc(db, 'software', log.targetId), {
+            ...beforeObj,
+            updatedAt: serverTimestamp(),
+          });
+          showModBanner('success', `Restored previous version of "${log.targetLabel}".`);
+        }
+        void invalidateServerLicenseCache(undefined, true);
+      } else if (log.targetType === 'coupon') {
+        if (!beforeObj) {
+          await deleteDoc(doc(db, 'coupons', log.targetId));
+          showModBanner('success', `Reverted creation: deleted coupon "${log.targetLabel}".`);
+        } else {
+          await updateDoc(doc(db, 'coupons', log.targetId), {
+            ...beforeObj,
+            updatedAt: serverTimestamp(),
+          });
+          showModBanner('success', `Restored previous state of coupon "${log.targetLabel}".`);
+        }
+      } else if (log.targetType === 'order' && beforeObj) {
+        const batch = writeBatch(db);
+        const orderPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+        if (typeof beforeObj.status === 'string') orderPatch.status = beforeObj.status;
+        batch.update(doc(db, 'orders', log.targetId), orderPatch);
+        if (typeof beforeObj.licenseKey === 'string' && beforeObj.licenseKey) {
+          batch.update(doc(db, 'licenses', beforeObj.licenseKey), {
+            ...orderPatch,
+          });
+          void invalidateServerLicenseCache(beforeObj.licenseKey);
+        }
+        await batch.commit();
+        showModBanner('success', `Restored order "${log.targetLabel}".`);
+      } else if (log.targetType === 'license' && beforeObj) {
+        const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+        if (typeof beforeObj.status === 'string') patch.status = beforeObj.status;
+        if (typeof beforeObj.expiresAtMs === 'number') patch.expiresAtMs = beforeObj.expiresAtMs;
+        if (typeof beforeObj.maxDevices === 'number') patch.maxDevices = beforeObj.maxDevices;
+        if (typeof beforeObj.maxTransfersPerMonth === 'number') {
+          patch.maxTransfersPerMonth = beforeObj.maxTransfersPerMonth;
+        }
+        if (Array.isArray(beforeObj.boundDevices)) patch.boundDevices = beforeObj.boundDevices;
+        if (typeof beforeObj.transferCount === 'number') patch.transferCount = beforeObj.transferCount;
+        if (typeof beforeObj.transferWindowStartMs === 'number') {
+          patch.transferWindowStartMs = beforeObj.transferWindowStartMs;
+        }
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'licenses', log.targetId), patch);
+        if (
+          typeof beforeObj.orderId === 'string' &&
+          beforeObj.orderId &&
+          orders.some((o) => o.orderId === beforeObj.orderId)
+        ) {
+          const ordPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+          if (typeof beforeObj.status === 'string') ordPatch.status = beforeObj.status;
+          if (typeof beforeObj.expiresAtMs === 'number') ordPatch.expiresAtMs = beforeObj.expiresAtMs;
+          batch.update(doc(db, 'orders', beforeObj.orderId), ordPatch);
+        }
+        await batch.commit();
+        void invalidateServerLicenseCache(log.targetId);
+        showModBanner('success', `Restored license "${log.targetLabel}".`);
+      }
+
+      await updateDoc(doc(db, 'auditLogs', log.id), {
+        reviewed: true,
+        reviewedBy: (user.email || '').toLowerCase(),
+        reviewedAtMs: Date.now(),
+        restoredAtMs: Date.now(),
+      });
+    } catch (err) {
+      showModBanner(
+        'error',
+        err instanceof Error ? err.message : 'Could not restore this change.'
+      );
+    } finally {
+      setBusyLogId(null);
     }
   };
 
@@ -1987,9 +2473,20 @@ export function AdminPage() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-zinc-800 pb-6">
         <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-zinc-50">
-            {t.admin.title}
-          </h1>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-zinc-50">
+              {t.admin.title}
+            </h1>
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                isOwner
+                  ? 'bg-teal-100 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
+                  : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+              }`}
+            >
+              {isOwner ? 'Owner' : 'Moderator'}
+            </span>
+          </div>
           <p className="text-sm text-slate-500 dark:text-zinc-400 mt-1">{t.admin.subtitle}</p>
         </div>
 
@@ -2063,15 +2560,18 @@ export function AdminPage() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-zinc-900 rounded-xl border border-slate-200/70 dark:border-zinc-800 overflow-x-auto">
           {(
-            [
-              'software',
-              'payments',
-              'coupons',
-              'analytics',
-              'heroBanner',
-              'seoSettings',
-              'licenses',
-            ] as AdminTab[]
+            (isOwner
+              ? [
+                  'software',
+                  'payments',
+                  'coupons',
+                  'analytics',
+                  'heroBanner',
+                  'seoSettings',
+                  'licenses',
+                  'team',
+                ]
+              : ['software', 'payments', 'coupons', 'analytics', 'licenses']) as AdminTab[]
           ).map((tab) => (
             <button
               key={tab}
@@ -2174,14 +2674,16 @@ export function AdminPage() {
                           <RotateCcw className="w-4 h-4" />
                         )}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteSoftware(item)}
-                        className="p-2 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30"
-                        title={t.admin.delete}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {isOwner && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSoftware(item)}
+                          className="p-2 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30"
+                          title={t.admin.delete}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -2196,7 +2698,8 @@ export function AdminPage() {
         <div className="space-y-6">
           {/* Top Row: bKash/Nagad Settings + Android PaySync Webhook Status */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* bKash & Nagad Receiver Numbers Form */}
+            {/* bKash & Nagad Receiver Numbers Form (Owner Only) */}
+            {isOwner && (
             <div className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-5">
               <div>
                 <h2 className="font-display text-lg font-bold text-slate-900 dark:text-zinc-50 flex items-center gap-2">
@@ -2302,9 +2805,14 @@ export function AdminPage() {
                 </button>
               </form>
             </div>
+            )}
 
             {/* Android PaySync Webhook & Auto-Sync Card */}
-            <div className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-4">
+            <div
+              className={`${
+                isOwner ? 'lg:col-span-5' : 'lg:col-span-12'
+              } rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-4`}
+            >
               <div>
                 <h2 className="font-display text-lg font-bold text-slate-900 dark:text-zinc-50 flex items-center gap-2">
                   <Smartphone className="w-5 h-5 text-teal-700 dark:text-teal-400" />
@@ -2610,14 +3118,16 @@ export function AdminPage() {
                                   <Ban className="w-4 h-4" />
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => setPendingDeleteOrder(ord)}
-                                className="p-1.5 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
-                                title={t.admin.delete}
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                              {isOwner && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPendingDeleteOrder(ord)}
+                                  className="p-1.5 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                                  title={t.admin.delete}
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -2740,14 +3250,18 @@ export function AdminPage() {
                     </button>
                   </td>
                   <td className="py-3.5 px-5 text-right">
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteCoupon(c.id)}
-                      className="p-2 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30"
-                      title={t.admin.delete}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    {isOwner ? (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCoupon(c.id)}
+                        className="p-2 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30"
+                        title={t.admin.delete}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-slate-400">—</span>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -3576,6 +4090,422 @@ export function AdminPage() {
         </div>
       )}
 
+      {/* Owner-Only Team (Moderators) & Secret Audit Logs Tab */}
+      {isOwner && activeTab === 'team' && (
+        <div className="space-y-6">
+          {modFeedback && (
+            <div
+              className={`rounded-xl border px-4 py-3 text-xs font-medium flex items-center gap-2 ${
+                modFeedback.type === 'success'
+                  ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                  : 'border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+              }`}
+            >
+              {modFeedback.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0" />
+              )}
+              <span>{modFeedback.message}</span>
+            </div>
+          )}
+
+          {/* Top Row: Permanent Owners + Add Moderator Form */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Permanent Owners Card */}
+            <div className="lg:col-span-5 rounded-2xl border border-teal-200 dark:border-teal-900/50 bg-teal-50/50 dark:bg-teal-950/20 p-6 space-y-4">
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900 dark:text-zinc-50 flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-teal-700 dark:text-teal-400" />
+                  Permanent Owners
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-zinc-400 mt-1">
+                  Both verified Google accounts have identical full Owner access. Moderators can never remove, modify, or view Owner settings.
+                </p>
+              </div>
+              <div className="space-y-2">
+                {OWNER_EMAILS.map((ownerMail) => (
+                  <div
+                    key={ownerMail}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-teal-200/80 dark:border-teal-800/60 bg-white dark:bg-zinc-900 px-3.5 py-2.5 text-xs"
+                  >
+                    <span className="font-mono font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                      {ownerMail}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-teal-100 dark:bg-teal-950 text-teal-800 dark:text-teal-300 text-[10px] font-bold shrink-0">
+                      OWNER
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <div className="rounded-xl border border-slate-200/70 dark:border-zinc-800 bg-white/80 dark:bg-zinc-900/70 p-3 text-[11px] text-slate-600 dark:text-zinc-400 space-y-1">
+                <p className="font-semibold text-slate-800 dark:text-zinc-200">Moderator Permissions:</p>
+                <p>Allowed: Add/edit/archive apps, verify/revoke orders &amp; licenses, extend/reset devices, sync SMS, create/toggle coupons.</p>
+                <p>Blocked: Permanent deletes, GitHub file deletes, bKash/Nagad numbers, Hero/SEO settings, Team &amp; Audit Logs, Google Sign-In.</p>
+              </div>
+            </div>
+
+            {/* Add Moderator Form */}
+            <div className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-4">
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900 dark:text-zinc-50 flex items-center gap-2">
+                  <UserPlus className="w-5 h-5 text-teal-700 dark:text-teal-400" />
+                  Add Moderator (Email &amp; Password Only)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
+                  Create unlimited moderator logins. Moderators MUST sign in with Email &amp; Password — Google Sign-In is blocked for them.
+                </p>
+              </div>
+              <form onSubmit={handleCreateModerator} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600 dark:text-zinc-400">
+                    Name (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={modForm.displayName}
+                    onChange={(e) => setModForm({ ...modForm, displayName: e.target.value })}
+                    placeholder="Rahim"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600 dark:text-zinc-400">
+                    Moderator Email
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={modForm.email}
+                    onChange={(e) => setModForm({ ...modForm, email: e.target.value })}
+                    placeholder="mod@gmail.com"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-600 dark:text-zinc-400">
+                    Password (min 6)
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={modForm.password}
+                    onChange={(e) => setModForm({ ...modForm, password: e.target.value })}
+                    placeholder="••••••••"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-3 flex justify-end pt-1">
+                  <button
+                    type="submit"
+                    disabled={modSubmitting}
+                    className="h-10 px-5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>{modSubmitting ? 'Creating...' : 'Create Moderator'}</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          {/* Moderators List */}
+          <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-zinc-50 flex items-center gap-2">
+                <Users className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                Active &amp; Disabled Moderators ({moderators.length})
+              </h3>
+            </div>
+            {moderators.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500 dark:text-zinc-400">
+                No moderators added yet. Create one using the form above.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-zinc-800/80">
+                {moderators.map((mod) => {
+                  const isBusy = busyModUid === mod.uid;
+                  return (
+                    <div
+                      key={mod.uid}
+                      className="p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-slate-900 dark:text-zinc-100">
+                            {mod.displayName || 'Moderator'}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              mod.active
+                                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                            }`}
+                          >
+                            {mod.active ? 'Active' : 'Disabled'}
+                          </span>
+                        </div>
+                        <p className="font-mono text-slate-600 dark:text-zinc-400 truncate">
+                          {mod.email}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {resetPwUid === mod.uid ? (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="password"
+                              value={resetPwValue}
+                              onChange={(e) => setResetPwValue(e.target.value)}
+                              placeholder="New password"
+                              className="h-8 w-36 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleResetModeratorPassword(mod)}
+                              className="h-8 px-2.5 rounded-lg bg-teal-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetPwUid(null);
+                                setResetPwValue('');
+                              }}
+                              className="h-8 px-2 rounded-lg border border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-400 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setResetPwUid(mod.uid);
+                              setResetPwValue('');
+                            }}
+                            className="h-8 px-3 rounded-lg border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-300 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <KeyRound className="w-3 h-3" />
+                            <span>Reset Password</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleToggleModeratorActive(mod)}
+                          className={`h-8 px-3 rounded-lg border font-semibold cursor-pointer disabled:opacity-50 ${
+                            mod.active
+                              ? 'border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300'
+                              : 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          {mod.active ? 'Disable' : 'Enable'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleRemoveModerator(mod)}
+                          className="h-8 px-3 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Remove</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Silent Moderator Activity Log (Owner Only) */}
+          <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-zinc-50 flex items-center gap-2">
+                  <History className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                  Silent Moderator Activity Log ({auditLogs.length})
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  Hidden from moderators — they cannot read, edit, or delete these entries. Restore any unwanted change in one click.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {(['all', 'unreviewed', 'reviewed'] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => setAuditFilter(f)}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer capitalize ${
+                      auditFilter === f
+                        ? 'bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-900 border-slate-900 dark:border-zinc-100'
+                        : 'bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-400 border-slate-200 dark:border-zinc-800'
+                    }`}
+                  >
+                    {f}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {(() => {
+              const visibleLogs = auditLogs.filter((l) => {
+                if (auditFilter === 'unreviewed') return !l.reviewed;
+                if (auditFilter === 'reviewed') return l.reviewed;
+                return true;
+              });
+              if (visibleLogs.length === 0) {
+                return (
+                  <div className="p-10 text-center text-xs text-slate-500 dark:text-zinc-400">
+                    No moderator activity recorded in this filter.
+                  </div>
+                );
+              }
+              return (
+                <div className="divide-y divide-slate-100 dark:divide-zinc-800/80 text-xs">
+                  {visibleLogs.map((log) => {
+                    const isExpanded = expandedLogId === log.id;
+                    const isBusy = busyLogId === log.id;
+                    const createdDate =
+                      log.createdAt &&
+                      typeof log.createdAt === 'object' &&
+                      'toDate' in log.createdAt
+                        ? (log.createdAt as { toDate: () => Date }).toDate().toLocaleString()
+                        : 'Just now';
+                    const canRestore = Boolean(
+                      log.beforeJson ||
+                        log.action === 'software_create' ||
+                        log.action === 'coupon_create'
+                    );
+
+                    return (
+                      <div key={log.id} className="p-4 sm:px-6 space-y-2.5">
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-800 dark:text-zinc-200 font-semibold text-[11px]">
+                                {log.action}
+                              </span>
+                              <span className="font-semibold text-slate-900 dark:text-zinc-100">
+                                {log.targetLabel}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  log.restoredAtMs
+                                    ? 'bg-teal-100 dark:bg-teal-950 text-teal-800 dark:text-teal-300'
+                                    : log.reviewed
+                                    ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300'
+                                }`}
+                              >
+                                {log.restoredAtMs
+                                  ? 'Restored'
+                                  : log.reviewed
+                                  ? 'Confirmed'
+                                  : 'Unreviewed'}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                              By <span className="font-mono">{log.actorEmail}</span> · {createdDate}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {(log.beforeJson || log.afterJson) && (
+                              <button
+                                type="button"
+                                onClick={() => setExpandedLogId(isExpanded ? null : log.id)}
+                                className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>{isExpanded ? 'Hide' : 'Details'}</span>
+                              </button>
+                            )}
+                            {canRestore && !log.restoredAtMs && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleRestoreAuditLog(log)}
+                                className="h-8 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>Restore / Undo</span>
+                              </button>
+                            )}
+                            {!log.reviewed && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleMarkLogReviewed(log)}
+                                className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Confirm</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleDeleteAuditLog(log)}
+                              className="h-8 px-2.5 rounded-lg border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 cursor-pointer disabled:opacity-50"
+                              title="Delete log"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {isExpanded && (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                            {log.beforeJson && (
+                              <div className="space-y-1">
+                                <p className="text-[10px] font-bold uppercase text-slate-500">
+                                  Before
+                                </p>
+                                <pre className="p-2.5 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-[11px] font-mono overflow-x-auto max-h-56">
+                                  {(() => {
+                                    try {
+                                      return JSON.stringify(JSON.parse(log.beforeJson), null, 2);
+                                    } catch {
+                                      return log.beforeJson;
+                                    }
+                                  })()}
+                                </pre>
+                              </div>
+                            )}
+                            {log.afterJson && (
+                              <div className="space-y-1">
+                                <p className="text-[10px] font-bold uppercase text-slate-500">
+                                  After
+                                </p>
+                                <pre className="p-2.5 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-[11px] font-mono overflow-x-auto max-h-56">
+                                  {(() => {
+                                    try {
+                                      return JSON.stringify(JSON.parse(log.afterJson), null, 2);
+                                    } catch {
+                                      return log.afterJson;
+                                    }
+                                  })()}
+                                </pre>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
       {/* Software Add/Edit Modal */}
       {showSoftwareModal && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-4 lg:p-6">
@@ -4140,16 +5070,109 @@ export function AdminPage() {
                 )}
               </div>
 
-              <div>
-                <label className="text-xs font-medium text-slate-600 dark:text-zinc-400">
-                  Custom Installation Guide (optional, one step per line)
-                </label>
-                <textarea
-                  rows={3}
-                  value={softwareForm.installGuide}
-                  onChange={(e) => setSoftwareForm({ ...softwareForm, installGuide: e.target.value })}
-                  className="mt-1 w-full p-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-sm"
-                />
+              <div className="space-y-3 rounded-xl border border-slate-200 dark:border-zinc-800 p-4 bg-slate-50/70 dark:bg-zinc-950/60">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
+                      Custom Installation Guide (optional, step-by-step)
+                    </label>
+                    <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                      Press Enter freely inside any step — each card below shows as Step 1, 2, 3 on the app page.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setGuideStepsDraft((prev) => [...prev, ''])}
+                    className="h-8 px-3 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Step</span>
+                  </button>
+                </div>
+
+                {guideStepsDraft.length === 0 ? (
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400 italic py-1">
+                    No custom steps added — the default guide for {softwareForm.platform} will be shown automatically.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {guideStepsDraft.map((stepText, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-zinc-200">
+                            <span className="font-mono text-xs font-semibold w-6 h-6 rounded-md bg-teal-100 dark:bg-teal-950/60 text-teal-900 dark:text-teal-300 flex items-center justify-center tabular-nums">
+                              {idx + 1}
+                            </span>
+                            <span>Step {idx + 1}</span>
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              title="Move Up"
+                              onClick={() =>
+                                setGuideStepsDraft((prev) => {
+                                  if (idx === 0) return prev;
+                                  const next = [...prev];
+                                  [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                                  return next;
+                                })
+                              }
+                              className="p-1 rounded-md border border-slate-200 dark:border-zinc-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-35 cursor-pointer"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === guideStepsDraft.length - 1}
+                              title="Move Down"
+                              onClick={() =>
+                                setGuideStepsDraft((prev) => {
+                                  if (idx >= prev.length - 1) return prev;
+                                  const next = [...prev];
+                                  [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                                  return next;
+                                })
+                              }
+                              className="p-1 rounded-md border border-slate-200 dark:border-zinc-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-35 cursor-pointer"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Delete Step"
+                              onClick={() =>
+                                setGuideStepsDraft((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="p-1 rounded-md border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <textarea
+                          rows={2}
+                          value={stepText}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setGuideStepsDraft((prev) =>
+                              prev.map((item, i) => (i === idx ? val : item))
+                            );
+                          }}
+                          placeholder={`Write instructions for Step ${idx + 1} (Enter creates a new line inside this step)...`}
+                          className="w-full p-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-sm leading-relaxed"
+                        />
+                      </div>
+                    ))}
+                    <p className="text-right text-[10px] font-mono text-slate-400">
+                      {serializeInstallGuideSteps(guideStepsDraft).length} / 4000 chars
+                    </p>
+                  </div>
+                )}
               </div>
 
               {/* Step-by-Step Software Guide Videos (YouTube Embeds) */}

@@ -359,7 +359,128 @@ function resolveFallbackOgImagePath(): string | null {
   return null;
 }
 
-async function verifyAdminToken(authHeader?: string): Promise<{ ok: boolean; error?: string }> {
+const OWNER_EMAILS: string[] = Array.from(
+  new Set(
+    [
+      'obaedulhaque19@gmail.com',
+      'toolpotro.allsoftware.service@gmail.com',
+      ...(process.env.VITE_ADMIN_EMAIL
+        ? String(process.env.VITE_ADMIN_EMAIL)
+            .split(',')
+            .map((e) => e.trim().toLowerCase())
+            .filter(Boolean)
+        : []),
+    ].map((e) => e.toLowerCase())
+  )
+);
+
+function decodeVerifiedTokenSignInProvider(idToken: string): string {
+  try {
+    const parts = idToken.split('.');
+    if (parts.length !== 3) return '';
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf-8')) as {
+      firebase?: { sign_in_provider?: string };
+    };
+    return String(payload.firebase?.sign_in_provider || '').toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+let cachedAuthSaToken: { token: string; expiresAtMs: number } | null = null;
+
+async function getFirebaseAuthAdminAccessToken(): Promise<string | null> {
+  const creds = parseServiceAccountCreds();
+  if (!creds) return null;
+  const now = Date.now();
+  if (cachedAuthSaToken && cachedAuthSaToken.expiresAtMs > now + 60_000) {
+    return cachedAuthSaToken.token;
+  }
+  try {
+    const iat = Math.floor(now / 1000);
+    const exp = iat + 3500;
+    const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+    const claimSet = Buffer.from(
+      JSON.stringify({
+        iss: creds.client_email,
+        scope:
+          'https://www.googleapis.com/auth/identitytoolkit https://www.googleapis.com/auth/datastore',
+        aud: creds.token_uri || 'https://oauth2.googleapis.com/token',
+        exp,
+        iat,
+      })
+    ).toString('base64url');
+    const unsigned = `${header}.${claimSet}`;
+    const signature = crypto
+      .createSign('RSA-SHA256')
+      .update(unsigned)
+      .sign(creds.private_key, 'base64url');
+    const jwt = `${unsigned}.${signature}`;
+
+    const resp = await fetch(creds.token_uri || 'https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion: jwt,
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { access_token?: string; expires_in?: number };
+    if (data.access_token) {
+      cachedAuthSaToken = {
+        token: data.access_token,
+        expiresAtMs: now + (data.expires_in || 3600) * 1000,
+      };
+      return data.access_token;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function fetchModeratorDocViaServiceAccount(
+  uid: string
+): Promise<{ role: string; active: boolean; email: string } | null> {
+  const cfg = getFirebasePublicConfig();
+  const saToken = await getFirebaseAdminAccessToken();
+  if (!cfg.projectId || !saToken || !uid) return null;
+  try {
+    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      cfg.projectId
+    )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/admins/${encodeURIComponent(uid)}`;
+    const resp = await fetch(endpoint, {
+      headers: { Authorization: `Bearer ${saToken}` },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!resp.ok) return null;
+    const doc = (await resp.json()) as {
+      fields?: {
+        role?: { stringValue?: string };
+        active?: { booleanValue?: boolean };
+        email?: { stringValue?: string };
+      };
+    };
+    const f = doc.fields || {};
+    return {
+      role: f.role?.stringValue || '',
+      active: f.active?.booleanValue === true,
+      email: (f.email?.stringValue || '').toLowerCase(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function verifyAdminToken(authHeader?: string): Promise<{
+  ok: boolean;
+  role?: 'owner' | 'moderator';
+  uid?: string;
+  email?: string;
+  error?: string;
+}> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return { ok: false, error: 'Missing Authorization Bearer token' };
   }
@@ -382,14 +503,34 @@ async function verifyAdminToken(authHeader?: string): Promise<{ ok: boolean; err
       return { ok: false, error: 'Invalid or expired Firebase Auth token' };
     }
     const data = (await resp.json()) as {
-      users?: Array<{ email?: string; emailVerified?: boolean }>;
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        disabled?: boolean;
+      }>;
     };
     const user = data.users?.[0];
-    const adminEmail = (process.env.VITE_ADMIN_EMAIL || 'obaedulhaque19@gmail.com').toLowerCase();
-    if (!user || !user.emailVerified || user.email?.toLowerCase() !== adminEmail) {
-      return { ok: false, error: 'Forbidden: Verified admin access required' };
+    if (!user || !user.localId || user.disabled) {
+      return { ok: false, error: 'Forbidden: Account unavailable or disabled' };
     }
-    return { ok: true };
+    const email = (user.email || '').toLowerCase();
+    // Safe to inspect sign_in_provider claim ONLY after Firebase Auth validated this exact idToken
+    const signInProvider = decodeVerifiedTokenSignInProvider(idToken);
+
+    if (user.emailVerified && OWNER_EMAILS.includes(email)) {
+      return { ok: true, role: 'owner', uid: user.localId, email };
+    }
+
+    // Moderators MUST authenticate via Email/Password (Google Sign-In is explicitly blocked)
+    if (signInProvider === 'password') {
+      const modDoc = await fetchModeratorDocViaServiceAccount(user.localId);
+      if (modDoc && modDoc.role === 'moderator' && modDoc.active) {
+        return { ok: true, role: 'moderator', uid: user.localId, email };
+      }
+    }
+
+    return { ok: false, error: 'Forbidden: Authorized owner or active moderator access required' };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Token verification failed' };
   }
@@ -454,6 +595,28 @@ async function requireAdminMiddleware(
   if (!authCheck.ok) {
     return res.status(403).json({ error: authCheck.error });
   }
+  (req as express.Request & { staffAuth?: { role: 'owner' | 'moderator'; uid: string; email: string } }).staffAuth = {
+    role: authCheck.role!,
+    uid: authCheck.uid!,
+    email: authCheck.email!,
+  };
+  return next();
+}
+
+async function requireOwnerMiddleware(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const authCheck = await verifyAdminToken(req.headers.authorization);
+  if (!authCheck.ok || authCheck.role !== 'owner') {
+    return res.status(403).json({ error: 'Forbidden: Owner access required' });
+  }
+  (req as express.Request & { staffAuth?: { role: 'owner' | 'moderator'; uid: string; email: string } }).staffAuth = {
+    role: 'owner',
+    uid: authCheck.uid!,
+    email: authCheck.email!,
+  };
   return next();
 }
 
@@ -1993,6 +2156,304 @@ async function startServer() {
     }
   );
 
+  // -------------------------------------------------------------------------
+  // Owner-Only Moderator Management APIs (Password-Only Accounts)
+  // -------------------------------------------------------------------------
+  app.post(
+    '/api/admin/moderators',
+    adminApiLimiter,
+    requireOwnerMiddleware,
+    express.json({ limit: '16kb' }),
+    async (req, res) => {
+      const staffAuth = (
+        req as express.Request & { staffAuth?: { role: string; uid: string; email: string } }
+      ).staffAuth;
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const password = String(req.body?.password || '');
+      const displayName = String(req.body?.displayName || '').trim().slice(0, 80);
+
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return res.status(400).json({ error: 'Please enter a valid email address.' });
+      }
+      if (OWNER_EMAILS.includes(email)) {
+        return res.status(400).json({ error: 'This email is already a full Owner account.' });
+      }
+      if (password.length < 6 || password.length > 128) {
+        return res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
+      }
+
+      const cfg = getFirebasePublicConfig();
+      const authToken = await getFirebaseAuthAdminAccessToken();
+      if (!cfg.projectId || !authToken) {
+        return res.status(503).json({
+          error:
+            'Server Firebase credentials (FIREBASE_SERVICE_ACCOUNT_JSON) are required to create moderator accounts.',
+        });
+      }
+
+      try {
+        const baseAuthUrl = `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(
+          cfg.projectId
+        )}/accounts`;
+        let uid = '';
+
+        const createResp = await fetch(baseAuthUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            email,
+            password,
+            ...(displayName ? { displayName } : {}),
+            emailVerified: true,
+            disabled: false,
+          }),
+          signal: AbortSignal.timeout(7000),
+        });
+
+        if (createResp.ok) {
+          const created = (await createResp.json()) as { localId?: string };
+          uid = String(created.localId || '');
+        } else {
+          const errText = await createResp.text();
+          if (errText.includes('EMAIL_EXISTS')) {
+            // Existing Firebase Auth user: update password & re-enable, then attach moderator role
+            const lookupResp = await fetch(`${baseAuthUrl}:lookup`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${authToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ email: [email] }),
+              signal: AbortSignal.timeout(5000),
+            });
+            if (!lookupResp.ok) {
+              return res.status(500).json({ error: 'Could not look up existing account.' });
+            }
+            const lookupData = (await lookupResp.json()) as {
+              users?: Array<{ localId?: string }>;
+            };
+            uid = String(lookupData.users?.[0]?.localId || '');
+            if (!uid) {
+              return res.status(500).json({ error: 'Existing account UID not found.' });
+            }
+            const updResp = await fetch(`${baseAuthUrl}:update`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${authToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                localId: uid,
+                password,
+                ...(displayName ? { displayName } : {}),
+                emailVerified: true,
+                disableUser: false,
+              }),
+              signal: AbortSignal.timeout(5000),
+            });
+            if (!updResp.ok) {
+              return res.status(500).json({ error: 'Failed to update existing account password.' });
+            }
+          } else {
+            return res.status(400).json({
+              error: errText.slice(0, 240) || 'Failed to create Firebase Auth moderator account.',
+            });
+          }
+        }
+
+        if (!uid) {
+          return res.status(500).json({ error: 'Moderator account UID missing.' });
+        }
+
+        const nowIso = new Date().toISOString();
+        const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+          cfg.projectId
+        )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/admins/${encodeURIComponent(
+          uid
+        )}`;
+        const fsResp = await fetch(docUrl, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            fields: {
+              email: { stringValue: email },
+              ...(displayName ? { displayName: { stringValue: displayName } } : {}),
+              role: { stringValue: 'moderator' },
+              active: { booleanValue: true },
+              createdBy: { stringValue: staffAuth?.email || OWNER_EMAILS[0] },
+              createdAt: { timestampValue: nowIso },
+              updatedAt: { timestampValue: nowIso },
+            },
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!fsResp.ok) {
+          return res.status(500).json({ error: 'Auth account created, but Firestore role write failed.' });
+        }
+
+        return res.json({ ok: true, uid, email, displayName, active: true });
+      } catch (err) {
+        return res.status(500).json({
+          error: err instanceof Error ? err.message : 'Unexpected server error creating moderator.',
+        });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/admin/moderators/:uid',
+    adminApiLimiter,
+    requireOwnerMiddleware,
+    express.json({ limit: '16kb' }),
+    async (req, res) => {
+      const uid = String(req.params.uid || '').trim();
+      if (!uid || !/^[a-zA-Z0-9_-]{4,128}$/.test(uid)) {
+        return res.status(400).json({ error: 'Invalid moderator UID.' });
+      }
+      const nextActive = typeof req.body?.active === 'boolean' ? req.body.active : undefined;
+      const newPassword =
+        typeof req.body?.password === 'string' && req.body.password.length > 0
+          ? req.body.password
+          : undefined;
+      if (newPassword !== undefined && (newPassword.length < 6 || newPassword.length > 128)) {
+        return res.status(400).json({ error: 'New password must be 6–128 characters.' });
+      }
+
+      const cfg = getFirebasePublicConfig();
+      const authToken = await getFirebaseAuthAdminAccessToken();
+      if (!cfg.projectId || !authToken) {
+        return res.status(503).json({
+          error: 'Server Firebase credentials (FIREBASE_SERVICE_ACCOUNT_JSON) are not configured.',
+        });
+      }
+
+      try {
+        // Prevent modifying any Owner account
+        const existingMod = await fetchModeratorDocViaServiceAccount(uid);
+        if (!existingMod || OWNER_EMAILS.includes(existingMod.email)) {
+          return res.status(404).json({ error: 'Moderator record not found.' });
+        }
+
+        if (nextActive !== undefined || newPassword !== undefined) {
+          const authUpdResp = await fetch(
+            `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(
+              cfg.projectId
+            )}/accounts:update`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${authToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                localId: uid,
+                ...(nextActive !== undefined ? { disableUser: !nextActive } : {}),
+                ...(newPassword !== undefined ? { password: newPassword } : {}),
+              }),
+              signal: AbortSignal.timeout(5000),
+            }
+          );
+          if (!authUpdResp.ok) {
+            return res.status(500).json({ error: 'Failed to update moderator login status/password.' });
+          }
+        }
+
+        if (nextActive !== undefined) {
+          const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+            cfg.projectId
+          )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/admins/${encodeURIComponent(
+            uid
+          )}?updateMask.fieldPaths=active&updateMask.fieldPaths=updatedAt`;
+          await fetch(docUrl, {
+            method: 'PATCH',
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              fields: {
+                active: { booleanValue: nextActive },
+                updatedAt: { timestampValue: new Date().toISOString() },
+              },
+            }),
+            signal: AbortSignal.timeout(5000),
+          });
+        }
+
+        return res.json({ ok: true, uid, active: nextActive ?? existingMod.active });
+      } catch (err) {
+        return res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to update moderator.',
+        });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/admin/moderators/:uid',
+    adminApiLimiter,
+    requireOwnerMiddleware,
+    async (req, res) => {
+      const uid = String(req.params.uid || '').trim();
+      if (!uid || !/^[a-zA-Z0-9_-]{4,128}$/.test(uid)) {
+        return res.status(400).json({ error: 'Invalid moderator UID.' });
+      }
+      const cfg = getFirebasePublicConfig();
+      const authToken = await getFirebaseAuthAdminAccessToken();
+      if (!cfg.projectId || !authToken) {
+        return res.status(503).json({
+          error: 'Server Firebase credentials (FIREBASE_SERVICE_ACCOUNT_JSON) are not configured.',
+        });
+      }
+
+      try {
+        const existingMod = await fetchModeratorDocViaServiceAccount(uid);
+        if (existingMod && OWNER_EMAILS.includes(existingMod.email)) {
+          return res.status(403).json({ error: 'Owner accounts cannot be removed.' });
+        }
+
+        // Disable & delete from Firebase Auth (non-fatal if already gone)
+        await fetch(
+          `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(
+            cfg.projectId
+          )}/accounts:delete`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ localId: uid }),
+            signal: AbortSignal.timeout(5000),
+          }
+        ).catch(() => {});
+
+        const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+          cfg.projectId
+        )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/admins/${encodeURIComponent(
+          uid
+        )}`;
+        await fetch(docUrl, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${authToken}` },
+          signal: AbortSignal.timeout(5000),
+        });
+
+        return res.json({ ok: true, uid });
+      } catch (err) {
+        return res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to remove moderator.',
+        });
+      }
+    }
+  );
+
   // Authoritative Server-Side Order Creation (verifies software price, plan, coupon, and TrxID before saving permanently to Firestore)
   app.post(
     '/api/payments/create-order',
@@ -3020,11 +3481,11 @@ async function startServer() {
     }
   );
 
-  // Delete matching GitHub Release assets when software, images, or banners are replaced or deleted (Admin Only)
+  // Delete matching GitHub Release assets when software, images, or banners are replaced or deleted (Owner Only)
   app.delete(
     '/api/github/asset',
     adminApiLimiter,
-    requireAdminMiddleware,
+    requireOwnerMiddleware,
     express.json({ limit: '64kb' }),
     async (req, res) => {
       const cfg = getGitHubConfig();
@@ -3401,7 +3862,10 @@ ${xmlEntries}
             /<script\s+type="application\/ld\+json">[\s\S]*?<\/script>/i,
             `<script type="application/ld+json">\n      ${schemaJson}\n    </script>`
           )
-          .replace('<div id="root"></div>', `<div id="root">${ssrFallbackHtml}</div>`);
+          .replace(
+            '<div id="root"></div>',
+            `<div id="root"></div>\n    <noscript>${ssrFallbackHtml}</noscript>`
+          );
 
         if (hasSoftwareThumb) {
           html = html
@@ -3485,9 +3949,7 @@ ${xmlEntries}
         )
         .join('');
 
-      const homeSsrFallbackHtml = `<main style="max-width:960px;margin:0 auto;padding:24px;font-family:sans-serif"><h1>Toolpotro — Verified Software, Apps &amp; Browser Extensions</h1><p>Direct, verified distribution for Windows utilities (.exe, .zip), Android APKs (.apk), macOS apps, and browser extensions with installation guides.</p><ul>${catalogLinksHtml}</ul><footer><a href="mailto:${escapeHtmlAttr(
-        contact.contactEmail
-      )}">${escapeHtmlAttr(contact.contactEmail)}</a></footer></main>`;
+      const homeSsrFallbackHtml = `<main style="max-width:960px;margin:0 auto;padding:24px;font-family:sans-serif"><h1>Toolpotro — Verified Software, Apps &amp; Browser Extensions</h1><p>Direct, verified distribution for Windows utilities (.exe, .zip), Android APKs (.apk), macOS apps, and browser extensions with installation guides.</p><ul>${catalogLinksHtml}</ul></main>`;
 
       const html = cachedHtml
         .replace(/content="\/og-preview\.png"/g, `content="${ogImageUrl}"`)
@@ -3496,7 +3958,10 @@ ${xmlEntries}
           /<script\s+type="application\/ld\+json">[\s\S]*?<\/script>/i,
           `<script type="application/ld+json">\n      ${homeSchemaJson}\n    </script>`
         )
-        .replace('<div id="root"></div>', `<div id="root">${homeSsrFallbackHtml}</div>`)
+        .replace(
+          '<div id="root"></div>',
+          `<div id="root"></div>\n    <noscript>${homeSsrFallbackHtml}</noscript>`
+        )
         .replace(
           '</head>',
           `  <meta property="og:url" content="${canonicalUrl}" />\n    <link rel="canonical" href="${canonicalUrl}" />\n  </head>`

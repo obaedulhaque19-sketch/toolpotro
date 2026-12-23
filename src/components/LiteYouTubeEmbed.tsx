@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Play } from 'lucide-react';
 import { toSafeYouTubeEmbedUrl } from '../utils/youtube';
+import { SmartImage } from './SmartImage';
 
 interface LiteYouTubeEmbedProps {
   videoId: string;
@@ -45,10 +46,9 @@ export function LiteYouTubeEmbed({ videoId, embedUrl, title }: LiteYouTubeEmbedP
       aria-label={`Play video: ${title}`}
       className="group relative aspect-video w-full rounded-xl overflow-hidden border border-teal-900/15 dark:border-teal-500/20 bg-black cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
     >
-      <img
+      <SmartImage
         src={thumbUrl}
         alt={title}
-        loading="lazy"
         decoding="async"
         onError={() => setThumbFallback(true)}
         className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"

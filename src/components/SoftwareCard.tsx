@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, Download, Package } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { SmartImage } from './SmartImage';
 import type { SoftwareItem } from '../types';
 
 export function SoftwareCard({ item }: { item: SoftwareItem }) {
@@ -35,10 +36,9 @@ export function SoftwareCard({ item }: { item: SoftwareItem }) {
       <div className="flex items-center gap-3.5">
         <div className="w-12 h-12 rounded-xl bg-[#dff0ec] dark:bg-[#0d262d] border border-teal-900/10 dark:border-teal-500/20 overflow-hidden shrink-0 flex items-center justify-center">
           {item.thumbnailUrl && !imgError ? (
-            <img
+            <SmartImage
               src={item.thumbnailUrl}
               alt={item.name}
-              loading="lazy"
               decoding="async"
               referrerPolicy="no-referrer"
               onError={() => setImgError(true)}

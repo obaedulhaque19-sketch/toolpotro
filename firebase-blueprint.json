@@ -231,14 +231,51 @@
     },
     "AdminUser": {
       "title": "AdminUser",
-      "description": "Verified administrator record.",
+      "description": "Verified moderator role record (owners are hardcoded verified owner emails).",
       "type": "object",
       "properties": {
         "email": { "type": "string", "format": "email", "maxLength": 200 },
-        "role": { "type": "string", "enum": ["admin"] },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "displayName": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "enum": ["admin", "moderator"] },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "role", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable owner-only activity log recording moderator changes with before/after snapshots for review and restore.",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "targetType": { "type": "string", "enum": ["software", "order", "license", "coupon", "sms"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetLabel": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "actorRole": { "type": "string", "enum": ["owner", "moderator"] },
+        "beforeJson": { "type": "string", "maxLength": 200000 },
+        "afterJson": { "type": "string", "maxLength": 200000 },
+        "note": { "type": "string", "maxLength": 500 },
+        "reviewed": { "type": "boolean" },
+        "reviewedBy": { "type": "string", "maxLength": 200 },
+        "reviewedAtMs": { "type": "integer" },
+        "restoredAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "action",
+        "targetType",
+        "targetId",
+        "targetLabel",
+        "actorUid",
+        "actorEmail",
+        "actorRole",
+        "reviewed",
+        "createdAt"
+      ]
     },
     "SiteSettings": {
       "title": "SiteSettings",
@@ -286,11 +323,15 @@
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminUser" },
-      "description": "Admin role registry."
+      "description": "Moderator role registry managed by owners only."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Silent owner-only activity history. Moderators may append their own immutable action entries but cannot read, list, edit, or delete any log."
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/SiteSettings" },
-      "description": "Publicly readable site configuration (hero banner, contact info, payment numbers); admin-only write."
+      "description": "Publicly readable site configuration (hero banner, contact info, payment numbers); owner-only write."
     }
   }
 }

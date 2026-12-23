@@ -46,7 +46,10 @@ import { useApp } from '../context/AppContext';
 import { PaymentBrandLogo, SendMoneyInstruction } from '../components/PaymentBrandLogo';
 import { PlatformIcon } from '../components/PlatformIcon';
 import { LiteYouTubeEmbed } from '../components/LiteYouTubeEmbed';
+import { SmartImage } from '../components/SmartImage';
 import { extractYouTubeVideoId, toSafeYouTubeEmbedUrl } from '../utils/youtube';
+import { parseInstallGuideSteps } from '../utils/installGuide';
+import { prioritizeImageUrls } from '../utils/progressiveImages';
 import type {
   CouponCode,
   PaymentDisplaySettings,
@@ -308,9 +311,17 @@ export function SoftwareDetailPage() {
     }
   };
 
-  // Keyboard navigation inside lightbox
+  // Keyboard navigation + priority preloading for current and adjacent lightbox screenshots
   useEffect(() => {
     if (lightboxIndex === null || galleryImages.length === 0) return;
+    const prevIdx = (lightboxIndex - 1 + galleryImages.length) % galleryImages.length;
+    const nextIdx = (lightboxIndex + 1) % galleryImages.length;
+    prioritizeImageUrls([
+      galleryImages[lightboxIndex],
+      galleryImages[nextIdx],
+      galleryImages[prevIdx],
+    ]);
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setLightboxIndex(null);
       if (e.key === 'ArrowRight') {
@@ -328,7 +339,7 @@ export function SoftwareDetailPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [lightboxIndex, galleryImages.length]);
+  }, [lightboxIndex, galleryImages]);
 
   const pricingMode = useMemo(() => {
     if (!item) return 'free';
@@ -724,9 +735,11 @@ export function SoftwareDetailPage() {
     );
   }
 
-  const guideSteps = item.installGuide
-    ? item.installGuide.split('\n').filter((line) => line.trim().length > 0)
-    : t.details.defaultGuides[item.platform] || t.details.defaultGuides['Cross-Platform'];
+  const customGuideSteps = parseInstallGuideSteps(item.installGuide);
+  const guideSteps =
+    customGuideSteps.length > 0
+      ? customGuideSteps
+      : t.details.defaultGuides[item.platform] || t.details.defaultGuides['Cross-Platform'];
 
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-8">
@@ -1268,10 +1281,9 @@ export function SoftwareDetailPage() {
                     onClick={() => setLightboxIndex(idx)}
                     className="group relative shrink-0 w-[80%] sm:w-[320px] md:w-[360px] aspect-video rounded-xl overflow-hidden border border-teal-900/15 dark:border-teal-500/20 bg-[#dff0ec] dark:bg-[#051114] snap-start cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
                   >
-                    <img
+                    <SmartImage
                       src={src}
                       alt={`${item.name} screenshot ${idx + 1}`}
-                      loading="lazy"
                       decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
@@ -1359,7 +1371,7 @@ export function SoftwareDetailPage() {
                   <span className="font-mono text-xs font-semibold w-6 h-6 rounded-md bg-[#d6ede7] dark:bg-[#0f2c33] text-[#062326] dark:text-[#2ee6b8] flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
                     {idx + 1}
                   </span>
-                  <span>{step.replace(/^\d+\.\s*/, '')}</span>
+                  <span className="whitespace-pre-line">{step.replace(/^\d+\.\s*/, '')}</span>
                 </li>
               ))}
             </ol>
@@ -1448,10 +1460,9 @@ export function SoftwareDetailPage() {
                 >
                   <div className="w-11 h-11 rounded-xl bg-[#dff0ec] dark:bg-[#0d262d] border border-teal-900/10 dark:border-teal-500/20 overflow-hidden shrink-0 flex items-center justify-center">
                     {rel.thumbnailUrl ? (
-                      <img
+                      <SmartImage
                         src={rel.thumbnailUrl}
                         alt={rel.name}
-                        loading="lazy"
                         decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"

@@ -7,9 +7,9 @@ import {
   type User,
 } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
-import { auth, db, googleProvider, ADMIN_EMAIL } from '../lib/firebase';
+import { auth, db, googleProvider, OWNER_EMAILS } from '../lib/firebase';
 import { translations, type Translations } from '../i18n/translations';
-import type { Language } from '../types';
+import type { Language, StaffRole } from '../types';
 
 type Theme = 'light' | 'dark';
 
@@ -21,6 +21,8 @@ interface AppContextValue {
   toggleTheme: () => void;
   user: User | null;
   isAdmin: boolean;
+  isOwner: boolean;
+  staffRole: StaffRole | null;
   authLoading: boolean;
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
@@ -42,6 +44,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [staffRole, setStaffRole] = useState<StaffRole | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
 
   useEffect(() => {
@@ -66,20 +69,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
-      if (currentUser && currentUser.emailVerified) {
-        const emailMatch = currentUser.email?.toLowerCase() === ADMIN_EMAIL;
-        if (emailMatch) {
+      if (currentUser) {
+        const email = (currentUser.email || '').toLowerCase();
+        if (currentUser.emailVerified && OWNER_EMAILS.includes(email)) {
           setIsAdmin(true);
+          setStaffRole('owner');
         } else {
           try {
-            const adminDoc = await getDoc(doc(db, 'admins', currentUser.uid));
-            setIsAdmin(adminDoc.exists());
+            const tokenResult = await currentUser.getIdTokenResult();
+            const isPasswordLogin = tokenResult.signInProvider === 'password';
+            if (!isPasswordLogin) {
+              // Moderators MUST sign in with Email/Password (Google Sign-In blocked)
+              setIsAdmin(false);
+              setStaffRole(null);
+            } else {
+              const adminDoc = await getDoc(doc(db, 'admins', currentUser.uid));
+              const data = adminDoc.data();
+              if (adminDoc.exists() && data?.role === 'moderator' && data?.active === true) {
+                setIsAdmin(true);
+                setStaffRole('moderator');
+              } else {
+                setIsAdmin(false);
+                setStaffRole(null);
+              }
+            }
           } catch {
             setIsAdmin(false);
+            setStaffRole(null);
           }
         }
       } else {
         setIsAdmin(false);
+        setStaffRole(null);
       }
       setAuthLoading(false);
     });
@@ -108,6 +129,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         toggleTheme,
         user,
         isAdmin,
+        isOwner: staffRole === 'owner',
+        staffRole,
         authLoading,
         signInWithGoogle,
         signInWithEmail,
