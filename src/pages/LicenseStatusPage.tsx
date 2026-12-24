@@ -20,7 +20,7 @@ import {
 import { db } from '../lib/firebase';
 import { useApp } from '../context/AppContext';
 import { PaymentBrandLogo, SendMoneyInstruction } from '../components/PaymentBrandLogo';
-import { getPlanHighlightMeta, hasCompareAtPrice } from '../utils/plans';
+import { getPlanBadgeText, getPlanHighlightMeta, hasCompareAtPrice } from '../utils/plans';
 import type {
   CouponCode,
   CurrencyCode,
@@ -1147,11 +1147,21 @@ export function LicenseStatusPage() {
                                   </span>
                                 )}
                               </div>
-                              {plan.badge && (
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-teal-600/15 text-teal-800 dark:bg-[#10d9a0]/20 dark:text-[#2ee6b8] shrink-0">
-                                  {plan.badge}
-                                </span>
-                              )}
+                              {(() => {
+                                const badgeInfo = getPlanBadgeText(plan, language);
+                                if (!badgeInfo) return null;
+                                return (
+                                  <span
+                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-md shrink-0 ${
+                                      badgeInfo.isAutoDiscount
+                                        ? 'bg-emerald-500/15 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                        : 'bg-teal-600/15 text-teal-800 dark:bg-[#10d9a0]/20 dark:text-[#2ee6b8]'
+                                    }`}
+                                  >
+                                    {badgeInfo.text}
+                                  </span>
+                                );
+                              })()}
                             </div>
 
                             {(() => {

@@ -122,3 +122,34 @@ export function hasCompareAtPrice(plan?: Pick<SubscriptionPlan, 'price' | 'compa
     plan.compareAtPrice > 0
   );
 }
+
+/**
+ * Automatically computes the rounded percentage savings when Old Price > Current Price.
+ */
+export function getPlanDiscountPercent(
+  plan?: Pick<SubscriptionPlan, 'price' | 'compareAtPrice'> | null
+): number {
+  if (!hasCompareAtPrice(plan) || !plan || typeof plan.compareAtPrice !== 'number') return 0;
+  const pct = Math.round(((plan.compareAtPrice - plan.price) / plan.compareAtPrice) * 100);
+  return pct > 0 && pct <= 100 ? pct : 0;
+}
+
+/**
+ * Returns the explicit custom badge text if provided, otherwise automatically
+ * computes a localized discount badge (e.g. "SAVE 70%" / "70% ছাড়") from Old Price vs Price.
+ */
+export function getPlanBadgeText(
+  plan: Pick<SubscriptionPlan, 'price' | 'compareAtPrice' | 'badge'>,
+  language: Language
+): { text: string; isAutoDiscount: boolean } | null {
+  const custom = (plan.badge || '').trim();
+  if (custom) return { text: custom, isAutoDiscount: false };
+
+  const pct = getPlanDiscountPercent(plan);
+  if (pct <= 0) return null;
+
+  const text =
+    language === 'bn' ? `${pct}% ছাড়` : language === 'hi' ? `${pct}% छूट` : `SAVE ${pct}%`;
+  return { text, isAutoDiscount: true };
+}
+

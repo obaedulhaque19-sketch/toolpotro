@@ -75,6 +75,7 @@ import {
 } from '../utils/installGuide';
 import {
   getDefaultPlanName,
+  getPlanDiscountPercent,
   isValidPlanHighlightTag,
   PLAN_HIGHLIGHT_OPTIONS,
   PLAN_TIER_PRESETS,
@@ -1268,7 +1269,7 @@ export function AdminPage() {
       maxDevices: Math.max(1, Math.min(50, Math.floor(Number(softwareForm.maxDevices) || 1))),
       maxTransfersPerMonth: Math.max(
         0,
-        Math.min(100, Math.floor(Number(softwareForm.maxTransfersPerMonth ?? 3)))
+        Math.min(100, Math.floor(Number(softwareForm.maxTransfersPerMonth ?? 3) || 0))
       ),
     };
 
@@ -1499,7 +1500,17 @@ export function AdminPage() {
       originalSoftwareAssetsRef.current = [];
       setShowSoftwareModal(false);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `software/${docId}`);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      let friendlyMsg = rawMsg;
+      if (rawMsg.toLowerCase().includes('permission')) {
+        friendlyMsg =
+          'Save blocked by Firestore rules/permissions. Please sign in as an active Owner/Admin and retry.';
+      }
+      console.error('Failed to save software:', {
+        path: `software/${docId}`,
+        error: rawMsg,
+      });
+      setUploadError(`Could not save changes: ${friendlyMsg}`);
     } finally {
       setSavingSoftware(false);
     }
@@ -5067,6 +5078,7 @@ export function AdminPage() {
                                   <input
                                     type="number"
                                     min="0"
+                                    step="any"
                                     value={plan.price}
                                     onChange={(e) => {
                                       const next = [...softwareForm.plans];
@@ -5084,6 +5096,7 @@ export function AdminPage() {
                                   <input
                                     type="number"
                                     min="0"
+                                    step="any"
                                     value={
                                       typeof plan.compareAtPrice === 'number' &&
                                       plan.compareAtPrice > 0
@@ -5128,20 +5141,39 @@ export function AdminPage() {
                                   </select>
                                 </div>
                                 <div className="sm:col-span-3">
-                                  <label className="block text-[10px] font-medium text-slate-500 dark:text-zinc-400 mb-0.5">
-                                    Small Badge (optional)
-                                  </label>
-                                  <input
-                                    type="text"
-                                    value={plan.badge || ''}
-                                    onChange={(e) => {
-                                      const next = [...softwareForm.plans];
-                                      next[idx] = { ...plan, badge: e.target.value };
-                                      setSoftwareForm({ ...softwareForm, plans: next });
-                                    }}
-                                    placeholder="e.g. SAVE 50%"
-                                    className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-xs"
-                                  />
+                                  {(() => {
+                                    const autoPct = getPlanDiscountPercent(plan);
+                                    const hasCustomBadge = Boolean((plan.badge || '').trim());
+                                    return (
+                                      <>
+                                        <div className="flex items-center justify-between gap-1 mb-0.5">
+                                          <label className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 truncate">
+                                            Small Badge
+                                          </label>
+                                          {!hasCustomBadge && autoPct > 0 && (
+                                            <span className="text-[9px] font-mono font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
+                                              Auto: SAVE {autoPct}%
+                                            </span>
+                                          )}
+                                        </div>
+                                        <input
+                                          type="text"
+                                          value={plan.badge || ''}
+                                          onChange={(e) => {
+                                            const next = [...softwareForm.plans];
+                                            next[idx] = { ...plan, badge: e.target.value };
+                                            setSoftwareForm({ ...softwareForm, plans: next });
+                                          }}
+                                          placeholder={
+                                            autoPct > 0
+                                              ? `Auto: SAVE ${autoPct}%`
+                                              : 'Auto SAVE % (optional)'
+                                          }
+                                          className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 text-xs"
+                                        />
+                                      </>
+                                    );
+                                  })()}
                                 </div>
                               </div>
 
@@ -5536,7 +5568,8 @@ export function AdminPage() {
                                   </label>
 
                                   <input
-                                    type="url"
+                                    type="text"
+                                    inputMode="url"
                                     value={step.imageUrl || ''}
                                     onChange={(e) => {
                                       const val = e.target.value;
@@ -5979,6 +6012,13 @@ export function AdminPage() {
                 </div>
               </div>
 
+              {uploadError && (
+                <div className="rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 p-3 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{uploadError}</span>
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200 dark:border-zinc-800">
                 <button
                   type="button"
@@ -5990,9 +6030,9 @@ export function AdminPage() {
                 <button
                   type="submit"
                   disabled={savingSoftware || packageUploadProgress !== null || imageUploadProgress !== null}
-                  className="h-10 px-5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold disabled:opacity-60"
+                  className="h-10 px-5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold disabled:opacity-60 cursor-pointer"
                 >
-                  {t.admin.saveSoftware}
+                  {savingSoftware ? 'Saving...' : t.admin.saveSoftware}
                 </button>
               </div>
             </form>

@@ -49,7 +49,7 @@ import { LiteYouTubeEmbed } from '../components/LiteYouTubeEmbed';
 import { SmartImage } from '../components/SmartImage';
 import { extractYouTubeVideoId, toSafeYouTubeEmbedUrl } from '../utils/youtube';
 import { isSafeInstallGuideImageUrl, parseInstallGuideStepItems } from '../utils/installGuide';
-import { getPlanHighlightMeta, hasCompareAtPrice } from '../utils/plans';
+import { getPlanBadgeText, getPlanHighlightMeta, hasCompareAtPrice } from '../utils/plans';
 import { prioritizeImageUrls } from '../utils/progressiveImages';
 import type {
   CouponCode,
@@ -1606,11 +1606,21 @@ export function SoftwareDetailPage() {
                                   : t.details.lifetimeLabel}
                               </p>
                             </div>
-                            {plan.badge && (
-                              <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded-md bg-teal-500/15 text-teal-800 dark:bg-[#10d9a0]/20 dark:text-[#2ee6b8] shrink-0">
-                                {plan.badge}
-                              </span>
-                            )}
+                            {(() => {
+                              const badgeInfo = getPlanBadgeText(plan, language);
+                              if (!badgeInfo) return null;
+                              return (
+                                <span
+                                  className={`text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded-md shrink-0 ${
+                                    badgeInfo.isAutoDiscount
+                                      ? 'bg-emerald-500/15 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                      : 'bg-teal-500/15 text-teal-800 dark:bg-[#10d9a0]/20 dark:text-[#2ee6b8]'
+                                  }`}
+                                >
+                                  {badgeInfo.text}
+                                </span>
+                              );
+                            })()}
                           </div>
 
                           <div className="pt-2 border-t border-teal-900/10 dark:border-teal-500/15 flex items-baseline gap-2 flex-wrap">
