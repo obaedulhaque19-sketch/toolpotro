@@ -1258,7 +1258,7 @@ export function AdminPage() {
         softwareForm.pricingMode === 'free'
           ? 0
           : cleanPlans.length > 0
-          ? Math.min(1000000, Math.max(0, Math.min(...cleanPlans.map((p) => p.price))))
+          ? Math.min(1000000, Math.max(0, Number(cleanPlans[0].price) || 0))
           : Math.min(1000000, Math.max(0, Number(softwareForm.price) || 0)),
       pricingMode: softwareForm.pricingMode,
       currency: softwareForm.currency,
@@ -1313,6 +1313,34 @@ export function AdminPage() {
     if (legacyInstallGuide.length > 4000) {
       validationIssues.push(`Install Guide text backup must be <= 4000 chars (now ${legacyInstallGuide.length}).`);
     }
+    cleanInstallGuideSteps.forEach((st, idx) => {
+      if (!st.id || st.id.length > 80) {
+        validationIssues.push(`Install Step ${idx + 1} has an invalid ID length (${st.id.length}).`);
+      }
+      if (st.text.length > 2000) {
+        validationIssues.push(`Install Step ${idx + 1} text must be <= 2000 chars.`);
+      }
+      if (st.imageUrl && st.imageUrl.length > 1500) {
+        validationIssues.push(`Install Step ${idx + 1} image URL must be <= 1500 chars.`);
+      }
+      if (st.videoEmbed && st.videoEmbed.length > 1500) {
+        validationIssues.push(`Install Step ${idx + 1} video embed must be <= 1500 chars.`);
+      }
+    });
+    cleanGuideVideos.forEach((v, idx) => {
+      if (!v.id || v.id.length > 80) {
+        validationIssues.push(`Guide Video ${idx + 1} has an invalid ID length (${v.id.length}).`);
+      }
+      if (v.title.length < 1 || v.title.length > 200) {
+        validationIssues.push(`Guide Video ${idx + 1} title must be 1-200 chars.`);
+      }
+      if (v.embedInput.length < 5 || v.embedInput.length > 1500) {
+        validationIssues.push(`Guide Video ${idx + 1} embed code must be 5-1500 chars.`);
+      }
+      if ((v.description || '').length > 500) {
+        validationIssues.push(`Guide Video ${idx + 1} description must be <= 500 chars.`);
+      }
+    });
     if (validationIssues.length > 0) {
       setSavingSoftware(false);
       setUploadError(`Cannot save — please fix: ${validationIssues.join(' ')}`);
@@ -5509,7 +5537,7 @@ export function AdminPage() {
 
                 {guideStepsDraft.length === 0 ? (
                   <p className="text-[11px] text-slate-500 dark:text-zinc-400 italic py-1">
-                    No custom steps added — the default guide for {softwareForm.platform} will be shown automatically.
+                    No custom steps added — the Installation Guide section will stay hidden on the software page.
                   </p>
                 ) : (
                   <div className="space-y-3">

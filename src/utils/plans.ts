@@ -153,3 +153,20 @@ export function getPlanBadgeText(
   return { text, isAutoDiscount: true };
 }
 
+/**
+ * Returns the primary display price for cards/lists: prefers the first plan (Basic),
+ * falling back to the first positive plan price, or the software's base price.
+ */
+export function getPrimaryPlanPrice(
+  item: { price: number; plans?: Pick<SubscriptionPlan, 'price'>[] }
+): number {
+  const plans = item.plans || [];
+  if (plans.length > 0) {
+    const firstPrice = Number(plans[0].price);
+    if (Number.isFinite(firstPrice) && firstPrice > 0) return firstPrice;
+    const firstPositive = plans.map((p) => Number(p.price)).find((p) => Number.isFinite(p) && p > 0);
+    if (firstPositive !== undefined) return firstPositive;
+  }
+  return Number(item.price) || 0;
+}
+

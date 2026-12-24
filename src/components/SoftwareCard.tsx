@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowUpRight, Download, Package } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { SmartImage } from './SmartImage';
+import { getPrimaryPlanPrice } from '../utils/plans';
 import type { SoftwareItem } from '../types';
 
 export function SoftwareCard({ item }: { item: SoftwareItem }) {
@@ -11,10 +12,9 @@ export function SoftwareCard({ item }: { item: SoftwareItem }) {
 
   const currencySymbol = item.currency === 'BDT' ? '৳' : '$';
   const planPrices = (item.plans || []).map((p) => Number(p.price)).filter((p) => p > 0);
-  const lowestPlanPrice = planPrices.length > 0 ? Math.min(...planPrices) : 0;
+  const displayAmount = getPrimaryPlanPrice(item);
   const pricingMode =
-    item.pricingMode || (item.price > 0 || lowestPlanPrice > 0 ? 'paid_download' : 'free');
-  const displayAmount = lowestPlanPrice > 0 ? lowestPlanPrice : item.price;
+    item.pricingMode || (item.price > 0 || planPrices.length > 0 ? 'paid_download' : 'free');
 
   let priceLabel = t.catalog.freeLabel;
   let isPaidBadge = false;

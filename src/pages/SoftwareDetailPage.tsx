@@ -752,17 +752,7 @@ export function SoftwareDetailPage() {
     );
   }
 
-  const customGuideStepItems = parseInstallGuideStepItems(item);
-  const guideStepItems: InstallGuideStepItem[] =
-    customGuideStepItems.length > 0
-      ? customGuideStepItems
-      : (t.details.defaultGuides[item.platform] || t.details.defaultGuides['Cross-Platform']).map(
-          (text, idx): InstallGuideStepItem => ({
-            id: `default_${idx + 1}`,
-            text,
-            mediaType: 'none',
-          })
-        );
+  const guideStepItems: InstallGuideStepItem[] = parseInstallGuideStepItems(item);
 
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-8">
@@ -1115,14 +1105,16 @@ export function SoftwareDetailPage() {
             <span>{t.details.quickNavDescription}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => scrollToSection('section-install-guide')}
-            className="h-9 px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/80 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <ListChecks className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8]" />
-            <span>{t.details.quickNavInstallGuide}</span>
-          </button>
+          {guideStepItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() => scrollToSection('section-install-guide')}
+              className="h-9 px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/80 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <ListChecks className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8]" />
+              <span>{t.details.quickNavInstallGuide}</span>
+            </button>
+          )}
 
           {validGuideVideos.length > 0 && (
             <button
@@ -1319,6 +1311,7 @@ export function SoftwareDetailPage() {
           </section>
 
           {/* Installation Guide */}
+          {guideStepItems.length > 0 && (
           <section
             id="section-install-guide"
             className="scroll-mt-24 rounded-2xl border border-teal-900/15 dark:border-teal-500/20 bg-[#f2faf8]/92 dark:bg-[#081a1f]/92 backdrop-blur-xs p-5 sm:p-6 space-y-4"
@@ -1387,6 +1380,7 @@ export function SoftwareDetailPage() {
               })}
             </ol>
           </section>
+          )}
 
           {/* Sequential Software Video Guides */}
           {validGuideVideos.length > 0 && (

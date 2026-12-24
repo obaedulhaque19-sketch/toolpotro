@@ -18,6 +18,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { useApp } from '../context/AppContext';
 import { SoftwareCard } from '../components/SoftwareCard';
+import { getPrimaryPlanPrice } from '../utils/plans';
 import type { SoftwareItem, SoftwarePlatform } from '../types';
 
 const PLATFORMS: ('All' | SoftwarePlatform)[] = [
@@ -352,6 +353,9 @@ export function HomePage() {
                   <div className="max-h-72 overflow-y-auto divide-y divide-teal-900/10 dark:divide-teal-500/15">
                     {searchSuggestions.map((item) => {
                       const imgBroken = Boolean(failedSuggestionImgs[item.id]);
+                      const currencySymbol = item.currency === 'BDT' ? '৳' : '$';
+                      const displayAmount =
+                        item.pricingMode === 'free' ? 0 : getPrimaryPlanPrice(item);
                       return (
                         <Link
                           key={item.id}
@@ -396,12 +400,12 @@ export function HomePage() {
 
                           <span
                             className={`font-mono text-xs font-semibold tabular-nums px-2 py-0.5 rounded-md shrink-0 ${
-                              item.price > 0
+                              displayAmount > 0
                                 ? 'bg-sky-600/15 text-sky-800 dark:bg-sky-400/15 dark:text-sky-300'
                                 : 'bg-teal-600/15 text-teal-800 dark:bg-[#10d9a0]/15 dark:text-[#2ee6b8]'
                             }`}
                           >
-                            {item.price > 0 ? `$${item.price}` : t.catalog.freeLabel}
+                            {displayAmount > 0 ? `${currencySymbol}${displayAmount}` : t.catalog.freeLabel}
                           </span>
                         </Link>
                       );

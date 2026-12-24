@@ -55,6 +55,33 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     // Validation Blueprints
     // -------------------------------------------------------------------------
+    function isValidInstallGuideStep(step) {
+      return step is map &&
+        step.keys().hasAll(['id', 'text']) &&
+        step.keys().hasOnly(['id', 'text', 'mediaType', 'imageUrl', 'videoEmbed']) &&
+        step.id is string && step.id.size() >= 1 && step.id.size() <= 80 &&
+        step.text is string && step.text.size() <= 2000 &&
+        (!('mediaType' in step) || step.mediaType in ['none', 'image', 'video']) &&
+        (!('imageUrl' in step) || (step.imageUrl is string && step.imageUrl.size() <= 1500)) &&
+        (!('videoEmbed' in step) || (step.videoEmbed is string && step.videoEmbed.size() <= 1500));
+    }
+
+    function isValidGuideVideo(vid) {
+      return vid is map &&
+        vid.keys().hasAll(['id', 'title', 'embedInput']) &&
+        vid.keys().hasOnly(['id', 'title', 'embedInput', 'description']) &&
+        vid.id is string && vid.id.size() >= 1 && vid.id.size() <= 80 &&
+        vid.title is string && vid.title.size() >= 1 && vid.title.size() <= 200 &&
+        vid.embedInput is string && vid.embedInput.size() >= 5 && vid.embedInput.size() <= 1500 &&
+        (!('description' in vid) || (vid.description is string && vid.description.size() <= 500));
+    }
+
+    function isValidSoftwarePlan(plan) {
+      return plan is map &&
+        plan.name is string && plan.name.size() >= 1 && plan.name.size() <= 80 &&
+        (plan.price is int || plan.price is float) && plan.price >= 0 && plan.price <= 1000000;
+    }
+
     function isValidSoftware(data) {
       return data.keys().hasAll([
         'name', 'slug', 'tagline', 'description', 'category', 'platform',
@@ -85,29 +112,12 @@ service cloud.firestore {
       (!('installGuideSteps' in data) || (
         data.installGuideSteps is list &&
         data.installGuideSteps.size() <= 25 &&
-        (data.installGuideSteps.size() == 0 || (
-          data.installGuideSteps[0] is map &&
-          data.installGuideSteps[0].keys().hasAll(['id', 'text']) &&
-          data.installGuideSteps[0].keys().hasOnly(['id', 'text', 'mediaType', 'imageUrl', 'videoEmbed']) &&
-          data.installGuideSteps[0].id is string && data.installGuideSteps[0].id.size() >= 1 && data.installGuideSteps[0].id.size() <= 80 &&
-          data.installGuideSteps[0].text is string && data.installGuideSteps[0].text.size() <= 2000 &&
-          (!('mediaType' in data.installGuideSteps[0]) || data.installGuideSteps[0].mediaType in ['none', 'image', 'video']) &&
-          (!('imageUrl' in data.installGuideSteps[0]) || (data.installGuideSteps[0].imageUrl is string && data.installGuideSteps[0].imageUrl.size() <= 1500)) &&
-          (!('videoEmbed' in data.installGuideSteps[0]) || (data.installGuideSteps[0].videoEmbed is string && data.installGuideSteps[0].videoEmbed.size() <= 1500))
-        ))
+        (data.installGuideSteps.size() == 0 || isValidInstallGuideStep(data.installGuideSteps[0]))
       )) &&
       (!('guideVideos' in data) || (
         data.guideVideos is list &&
         data.guideVideos.size() <= 25 &&
-        (data.guideVideos.size() == 0 || (
-          data.guideVideos[0] is map &&
-          data.guideVideos[0].keys().hasAll(['id', 'title', 'embedInput']) &&
-          data.guideVideos[0].keys().hasOnly(['id', 'title', 'embedInput', 'description']) &&
-          data.guideVideos[0].id is string && data.guideVideos[0].id.size() >= 1 && data.guideVideos[0].id.size() <= 80 &&
-          data.guideVideos[0].title is string && data.guideVideos[0].title.size() >= 1 && data.guideVideos[0].title.size() <= 200 &&
-          data.guideVideos[0].embedInput is string && data.guideVideos[0].embedInput.size() >= 5 && data.guideVideos[0].embedInput.size() <= 1500 &&
-          (!('description' in data.guideVideos[0]) || (data.guideVideos[0].description is string && data.guideVideos[0].description.size() <= 500))
-        ))
+        (data.guideVideos.size() == 0 || isValidGuideVideo(data.guideVideos[0]))
       )) &&
       (!('linkedSoftwareIds' in data) || (data.linkedSoftwareIds is list && data.linkedSoftwareIds.size() <= 10 && (data.linkedSoftwareIds.size() == 0 || data.linkedSoftwareIds[0] is string))) &&
       (!('licenseGroupId' in data) || (data.licenseGroupId is string && data.licenseGroupId.size() <= 80 && data.licenseGroupId.matches('^[a-zA-Z0-9_\\-]*$'))) &&
@@ -117,11 +127,7 @@ service cloud.firestore {
       (!('plans' in data) || (
         data.plans is list &&
         data.plans.size() <= 8 &&
-        (data.plans.size() == 0 || (
-          data.plans[0] is map &&
-          data.plans[0].name is string && data.plans[0].name.size() >= 1 && data.plans[0].name.size() <= 80 &&
-          (data.plans[0].price is int || data.plans[0].price is float) && data.plans[0].price >= 0 && data.plans[0].price <= 1000000
-        ))
+        (data.plans.size() == 0 || isValidSoftwarePlan(data.plans[0]))
       )) &&
       (!('generateLicenseKey' in data) || data.generateLicenseKey is bool) &&
       (!('gracePeriodHours' in data) || ((data.gracePeriodHours is int || data.gracePeriodHours is float) && data.gracePeriodHours >= 0 && data.gracePeriodHours <= 168)) &&
