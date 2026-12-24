@@ -48,10 +48,12 @@ import { PlatformIcon } from '../components/PlatformIcon';
 import { LiteYouTubeEmbed } from '../components/LiteYouTubeEmbed';
 import { SmartImage } from '../components/SmartImage';
 import { extractYouTubeVideoId, toSafeYouTubeEmbedUrl } from '../utils/youtube';
-import { parseInstallGuideSteps } from '../utils/installGuide';
+import { isSafeInstallGuideImageUrl, parseInstallGuideStepItems } from '../utils/installGuide';
+import { getPlanHighlightMeta, hasCompareAtPrice } from '../utils/plans';
 import { prioritizeImageUrls } from '../utils/progressiveImages';
 import type {
   CouponCode,
+  InstallGuideStepItem,
   PaymentDisplaySettings,
   PaymentMethod,
   SoftwareItem,
@@ -131,12 +133,25 @@ export function SoftwareDetailPage() {
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [unlockedByKey, setUnlockedByKey] = useState(false);
   const [showPlansModal, setShowPlansModal] = useState(false);
+  const [stepImagePreview, setStepImagePreview] = useState<{ src: string; alt: string } | null>(
+    null
+  );
+
+  useEffect(() => {
+    if (!stepImagePreview) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setStepImagePreview(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [stepImagePreview]);
 
   useEffect(() => {
     if (!id) return;
     setLoading(true);
     setIconError(false);
     setLightboxIndex(null);
+    setStepImagePreview(null);
     setUnlockedByKey(false);
     setShowLicenseUnlockBox(false);
     setUnlockKeyInput('');
@@ -737,11 +752,17 @@ export function SoftwareDetailPage() {
     );
   }
 
-  const customGuideSteps = parseInstallGuideSteps(item.installGuide);
-  const guideSteps =
-    customGuideSteps.length > 0
-      ? customGuideSteps
-      : t.details.defaultGuides[item.platform] || t.details.defaultGuides['Cross-Platform'];
+  const customGuideStepItems = parseInstallGuideStepItems(item);
+  const guideStepItems: InstallGuideStepItem[] =
+    customGuideStepItems.length > 0
+      ? customGuideStepItems
+      : (t.details.defaultGuides[item.platform] || t.details.defaultGuides['Cross-Platform']).map(
+          (text, idx): InstallGuideStepItem => ({
+            id: `default_${idx + 1}`,
+            text,
+            mediaType: 'none',
+          })
+        );
 
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-8">
@@ -1305,18 +1326,65 @@ export function SoftwareDetailPage() {
             <h2 className="font-display text-base sm:text-lg font-bold text-[#062326] dark:text-white">
               {t.details.installGuideTitle}
             </h2>
-            <ol className="space-y-3">
-              {guideSteps.map((step, idx) => (
-                <li
-                  key={idx}
-                  className="flex items-start gap-3 text-sm text-[#1e4347] dark:text-slate-300 leading-relaxed"
-                >
-                  <span className="font-mono text-xs font-semibold w-6 h-6 rounded-md bg-[#d6ede7] dark:bg-[#0f2c33] text-[#062326] dark:text-[#2ee6b8] flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
-                    {idx + 1}
-                  </span>
-                  <span className="whitespace-pre-line">{step.replace(/^\d+\.\s*/, '')}</span>
-                </li>
-              ))}
+            <ol className="space-y-4">
+              {guideStepItems.map((step, idx) => {
+                const cleanText = step.text.replace(/^\d+\.\s*/, '');
+                const showImage =
+                  step.mediaType === 'image' && isSafeInstallGuideImageUrl(step.imageUrl);
+                const videoId =
+                  step.mediaType === 'video' ? extractYouTubeVideoId(step.videoEmbed || '') : null;
+                const videoEmbedUrl = videoId
+                  ? toSafeYouTubeEmbedUrl(step.videoEmbed || '') || ''
+                  : '';
+                const showVideo = Boolean(videoId && videoEmbedUrl);
+
+                return (
+                  <li
+                    key={step.id || idx}
+                    className="flex items-start gap-3 text-sm text-[#1e4347] dark:text-slate-300 leading-relaxed"
+                  >
+                    <span className="font-mono text-xs font-semibold w-6 h-6 rounded-md bg-[#d6ede7] dark:bg-[#0f2c33] text-[#062326] dark:text-[#2ee6b8] flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
+                      {idx + 1}
+                    </span>
+                    <div className="min-w-0 flex-1 space-y-3">
+                      {cleanText.trim().length > 0 && (
+                        <span className="whitespace-pre-line block">{cleanText}</span>
+                      )}
+
+                      {showImage && step.imageUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStepImagePreview({
+                              src: step.imageUrl!,
+                              alt: `${item.name} - Step ${idx + 1}`,
+                            })
+                          }
+                          className="block w-full max-w-2xl rounded-xl overflow-hidden border border-teal-900/15 dark:border-teal-500/20 bg-white/80 dark:bg-[#061519]/85 hover:border-[#0d9488]/60 dark:hover:border-[#2ee6b8]/50 transition-colors cursor-zoom-in text-left"
+                        >
+                          <SmartImage
+                            src={step.imageUrl}
+                            alt={`${item.name} - Step ${idx + 1}`}
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            className="w-full max-h-[460px] object-contain block"
+                          />
+                        </button>
+                      )}
+
+                      {showVideo && videoId && (
+                        <div className="max-w-2xl">
+                          <LiteYouTubeEmbed
+                            videoId={videoId}
+                            embedUrl={videoEmbedUrl}
+                            title={`${item.name} - Step ${idx + 1}`}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
             </ol>
           </section>
 
@@ -1489,9 +1557,9 @@ export function SoftwareDetailPage() {
                 </div>
               </div>
 
-              <div className="p-5 sm:p-6">
+              <div className="p-5 sm:p-6 pt-7 sm:pt-8">
                 <div
-                  className={`grid grid-cols-1 gap-4 ${
+                  className={`grid grid-cols-1 gap-x-4 gap-y-6 ${
                     displayPlans.length === 2
                       ? 'sm:grid-cols-2'
                       : displayPlans.length >= 3
@@ -1501,6 +1569,8 @@ export function SoftwareDetailPage() {
                 >
                   {displayPlans.map((plan) => {
                     const isSelected = selectedPlan?.id === plan.id;
+                    const highlightMeta = getPlanHighlightMeta(plan.highlightTag);
+                    const showStrikePrice = hasCompareAtPrice(plan);
                     const featureLines = (plan.description || '')
                       .split('\n')
                       .map((line) => line.replace(/^[-•*✓✔]\s*/, '').trim())
@@ -1508,16 +1578,26 @@ export function SoftwareDetailPage() {
                     return (
                       <div
                         key={plan.id}
-                        className={`rounded-2xl border-2 p-5 flex flex-col justify-between gap-4 transition-all ${
+                        className={`relative rounded-2xl border-2 p-5 flex flex-col justify-between gap-4 transition-all ${
                           isSelected
-                            ? 'border-[#0d9488] dark:border-[#10d9a0] bg-white dark:bg-[#0c262d] shadow-md shadow-teal-950/10'
+                            ? `${highlightMeta ? highlightMeta.borderClass : 'border-[#0d9488] dark:border-[#10d9a0]'} bg-white dark:bg-[#0c262d] shadow-md shadow-teal-950/10`
+                            : highlightMeta
+                            ? `${highlightMeta.borderClass} bg-white/95 dark:bg-[#091f24]`
                             : 'border-teal-900/15 dark:border-teal-500/20 bg-white/80 dark:bg-[#061519]/80 hover:border-teal-700/40'
                         }`}
                       >
+                        {highlightMeta && (
+                          <span
+                            className={`absolute -top-3 left-1/2 -translate-x-1/2 whitespace-nowrap px-3 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${highlightMeta.ribbonClass}`}
+                          >
+                            {highlightMeta.labels[language]}
+                          </span>
+                        )}
+
                         <div className="space-y-3">
                           <div className="flex items-start justify-between gap-2">
                             <div>
-                              <h3 className="font-display text-base font-bold text-[#062326] dark:text-white">
+                              <h3 className="font-display text-base font-bold text-[#062326] dark:text-white tracking-tight">
                                 {plan.name}
                               </h3>
                               <p className="font-mono text-xs text-[#2c595d] dark:text-teal-200/70 mt-0.5">
@@ -1533,10 +1613,15 @@ export function SoftwareDetailPage() {
                             )}
                           </div>
 
-                          <div className="pt-2 border-t border-teal-900/10 dark:border-teal-500/15">
+                          <div className="pt-2 border-t border-teal-900/10 dark:border-teal-500/15 flex items-baseline gap-2 flex-wrap">
                             <p className="font-mono text-3xl font-extrabold text-[#062326] dark:text-[#2ee6b8] tabular-nums">
                               {currencySymbol}{plan.price}
                             </p>
+                            {showStrikePrice && (
+                              <span className="font-mono text-sm sm:text-base font-semibold text-slate-400 dark:text-teal-200/45 line-through tabular-nums">
+                                {currencySymbol}{plan.compareAtPrice}
+                              </span>
+                            )}
                           </div>
 
                           {featureLines.length > 0 && (
@@ -1979,6 +2064,35 @@ export function SoftwareDetailPage() {
             <span className="font-mono text-xs text-zinc-300 tabular-nums">
               {lightboxIndex + 1} / {galleryImages.length}
             </span>
+          </div>
+        </div>
+      )}
+
+      {stepImagePreview && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setStepImagePreview(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setStepImagePreview(null)}
+            className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer transition-colors"
+            aria-label="Close image preview"
+          >
+            <X className="w-5 h-5" />
+          </button>
+
+          <div
+            className="max-w-5xl w-full flex flex-col items-center gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={stepImagePreview.src}
+              alt={stepImagePreview.alt}
+              referrerPolicy="no-referrer"
+              className="max-h-[84vh] w-auto max-w-full rounded-xl object-contain shadow-2xl"
+            />
+            <span className="font-mono text-xs text-zinc-300">{stepImagePreview.alt}</span>
           </div>
         </div>
       )}

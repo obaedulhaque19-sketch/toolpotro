@@ -18,6 +18,7 @@
         "thumbnailUrl": { "type": "string", "maxLength": 1000 },
         "screenshots": { "type": "array" },
         "installGuide": { "type": "string", "maxLength": 4000 },
+        "installGuideSteps": { "type": "array" },
         "guideVideos": { "type": "array" },
         "linkedSoftwareIds": { "type": "array" },
         "licenseGroupId": { "type": "string", "maxLength": 80 },

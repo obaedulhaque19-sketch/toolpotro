@@ -20,6 +20,7 @@ import {
 import { db } from '../lib/firebase';
 import { useApp } from '../context/AppContext';
 import { PaymentBrandLogo, SendMoneyInstruction } from '../components/PaymentBrandLogo';
+import { getPlanHighlightMeta, hasCompareAtPrice } from '../utils/plans';
 import type {
   CouponCode,
   CurrencyCode,
@@ -1077,7 +1078,7 @@ export function LicenseStatusPage() {
                       {t.licensePage.selectPlanLabel}
                     </label>
                     <div
-                      className={`grid grid-cols-1 gap-2.5 ${
+                      className={`grid grid-cols-1 gap-x-2.5 gap-y-4 pt-2.5 ${
                         availablePlans.length === 2
                           ? 'sm:grid-cols-2'
                           : availablePlans.length >= 3
@@ -1087,6 +1088,8 @@ export function LicenseStatusPage() {
                     >
                       {availablePlans.map((plan) => {
                         const isSelected = selectedPlan?.id === plan.id;
+                        const highlightMeta = getPlanHighlightMeta(plan.highlightTag);
+                        const showStrikePrice = hasCompareAtPrice(plan);
                         return (
                           <button
                             key={plan.id}
@@ -1097,10 +1100,20 @@ export function LicenseStatusPage() {
                             }}
                             className={`text-left rounded-xl border-2 p-3.5 transition-all cursor-pointer relative ${
                               isSelected
-                                ? 'border-[#0d9488] dark:border-[#10d9a0] bg-teal-50/80 dark:bg-[#0d272e] shadow-xs'
+                                ? `${highlightMeta ? highlightMeta.borderClass : 'border-[#0d9488] dark:border-[#10d9a0]'} bg-teal-50/80 dark:bg-[#0d272e] shadow-xs`
+                                : highlightMeta
+                                ? `${highlightMeta.borderClass} bg-[#f7fcfa] dark:bg-[#081a1f]`
                                 : 'border-teal-900/15 dark:border-teal-500/20 bg-[#f7fcfa] dark:bg-[#081a1f] hover:border-teal-600/40'
                             }`}
                           >
+                            {highlightMeta && (
+                              <span
+                                className={`absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap px-2.5 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider ${highlightMeta.ribbonClass}`}
+                              >
+                                {highlightMeta.labels[language]}
+                              </span>
+                            )}
+
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
                                 <p className="font-display text-sm font-bold text-[#062326] dark:text-white truncate">
@@ -1124,9 +1137,16 @@ export function LicenseStatusPage() {
                             </div>
 
                             <div className="flex items-baseline justify-between gap-2 mt-2.5 pt-2 border-t border-teal-900/10 dark:border-teal-500/15">
-                              <span className="font-mono text-lg font-extrabold text-[#062326] dark:text-[#2ee6b8] tabular-nums">
-                                {renewalCurrencySymbol}{plan.price}
-                              </span>
+                              <div className="flex items-baseline gap-1.5 flex-wrap">
+                                <span className="font-mono text-lg font-extrabold text-[#062326] dark:text-[#2ee6b8] tabular-nums">
+                                  {renewalCurrencySymbol}{plan.price}
+                                </span>
+                                {showStrikePrice && (
+                                  <span className="font-mono text-xs font-semibold text-slate-400 dark:text-teal-200/45 line-through tabular-nums">
+                                    {renewalCurrencySymbol}{plan.compareAtPrice}
+                                  </span>
+                                )}
+                              </div>
                               {plan.badge && (
                                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-teal-600/15 text-teal-800 dark:bg-[#10d9a0]/20 dark:text-[#2ee6b8] shrink-0">
                                   {plan.badge}

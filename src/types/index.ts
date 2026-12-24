@@ -9,12 +9,22 @@ export type SoftwareStatus = 'active' | 'archived';
 export type SoftwarePricingMode = 'free' | 'paid_download' | 'freemium_license';
 export type CurrencyCode = 'USD' | 'BDT';
 
+export type PlanHighlightTag =
+  | ''
+  | 'best_selling'
+  | 'most_popular'
+  | 'best_value'
+  | 'recommended'
+  | 'hot_deal';
+
 export interface SubscriptionPlan {
   id: string;
   name: string;
   durationDays: number;
   price: number;
+  compareAtPrice?: number;
   badge?: string;
+  highlightTag?: PlanHighlightTag;
   description?: string;
 }
 
@@ -23,6 +33,16 @@ export interface SoftwareGuideVideo {
   title: string;
   embedInput: string;
   description?: string;
+}
+
+export type InstallGuideStepMediaType = 'none' | 'image' | 'video';
+
+export interface InstallGuideStepItem {
+  id: string;
+  text: string;
+  mediaType?: InstallGuideStepMediaType;
+  imageUrl?: string;
+  videoEmbed?: string;
 }
 
 export interface SoftwareItem {
@@ -40,6 +60,7 @@ export interface SoftwareItem {
   thumbnailUrl?: string;
   screenshots?: string[];
   installGuide?: string;
+  installGuideSteps?: InstallGuideStepItem[];
   guideVideos?: SoftwareGuideVideo[];
   linkedSoftwareIds?: string[];
   licenseGroupId?: string;
