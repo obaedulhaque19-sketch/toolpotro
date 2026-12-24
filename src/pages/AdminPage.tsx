@@ -1211,7 +1211,7 @@ export function AdminPage() {
           id: (p.id || `plan_${idx + 1}`).trim().slice(0, 60),
           name: p.name.trim().slice(0, 80),
           durationDays: Math.max(0, Math.floor(Number(p.durationDays) || 0)),
-          price: Math.max(0, Number(p.price) || 0),
+          price: Math.min(1000000, Math.max(0, Number(p.price) || 0)),
           badge: (p.badge || '').trim().slice(0, 30),
           description: (p.description || '').trim().slice(0, 600),
         };
@@ -1258,8 +1258,8 @@ export function AdminPage() {
         softwareForm.pricingMode === 'free'
           ? 0
           : cleanPlans.length > 0
-          ? Math.min(...cleanPlans.map((p) => p.price))
-          : Number(softwareForm.price) || 0,
+          ? Math.min(1000000, Math.max(0, Math.min(...cleanPlans.map((p) => p.price))))
+          : Math.min(1000000, Math.max(0, Number(softwareForm.price) || 0)),
       pricingMode: softwareForm.pricingMode,
       currency: softwareForm.currency,
       plans: softwareForm.pricingMode === 'free' ? [] : cleanPlans,
@@ -1272,6 +1272,52 @@ export function AdminPage() {
         Math.min(100, Math.floor(Number(softwareForm.maxTransfersPerMonth ?? 3) || 0))
       ),
     };
+
+    // Pre-flight validation mirroring firestore.rules `isValidSoftware` so any exact culprit is shown immediately
+    const trimmedName = softwareForm.name.trim();
+    const trimmedTagline = softwareForm.tagline.trim();
+    const trimmedDescription = softwareForm.description.trim();
+    const trimmedVersion = softwareForm.version.trim();
+    const trimmedFileSize = softwareForm.fileSize.trim();
+    const trimmedDownloadUrl = softwareForm.downloadUrl.trim();
+    const trimmedThumbUrl = softwareForm.thumbnailUrl.trim();
+
+    const validationIssues: string[] = [];
+    if (trimmedName.length < 1 || trimmedName.length > 120) {
+      validationIssues.push(`Name length must be 1-120 chars (now ${trimmedName.length}).`);
+    }
+    if (!/^[a-zA-Z0-9_-]+$/.test(cleanSlug) || cleanSlug.length > 120) {
+      validationIssues.push(`Slug must be 1-120 letters/numbers/hyphens/underscores (now "${cleanSlug}").`);
+    }
+    if (trimmedTagline.length < 1 || trimmedTagline.length > 200) {
+      validationIssues.push(`Tagline length must be 1-200 chars (now ${trimmedTagline.length}).`);
+    }
+    if (trimmedDescription.length < 1 || trimmedDescription.length > 4000) {
+      validationIssues.push(`Description length must be 1-4000 chars (now ${trimmedDescription.length}).`);
+    }
+    if (trimmedVersion.length < 1 || trimmedVersion.length > 40) {
+      validationIssues.push(`Version length must be 1-40 chars (now ${trimmedVersion.length}).`);
+    }
+    if (trimmedFileSize.length < 1 || trimmedFileSize.length > 40) {
+      validationIssues.push(`File Size length must be 1-40 chars (now ${trimmedFileSize.length}).`);
+    }
+    if (trimmedDownloadUrl.length < 1 || trimmedDownloadUrl.length > 1000) {
+      validationIssues.push(`Download URL length must be 1-1000 chars (now ${trimmedDownloadUrl.length}).`);
+    }
+    if (trimmedThumbUrl.length > 1000) {
+      validationIssues.push(`Thumbnail URL must be <= 1000 chars (now ${trimmedThumbUrl.length}).`);
+    }
+    if (softwareForm.screenshots.length > 10) {
+      validationIssues.push(`Screenshots max 10 (now ${softwareForm.screenshots.length}).`);
+    }
+    if (legacyInstallGuide.length > 4000) {
+      validationIssues.push(`Install Guide text backup must be <= 4000 chars (now ${legacyInstallGuide.length}).`);
+    }
+    if (validationIssues.length > 0) {
+      setSavingSoftware(false);
+      setUploadError(`Cannot save — please fix: ${validationIssues.join(' ')}`);
+      return;
+    }
 
     try {
       const previousLinkedIds = editingId
@@ -1500,17 +1546,66 @@ export function AdminPage() {
       originalSoftwareAssetsRef.current = [];
       setShowSoftwareModal(false);
     } catch (err) {
+      const fbCode =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
       const rawMsg = err instanceof Error ? err.message : String(err);
-      let friendlyMsg = rawMsg;
-      if (rawMsg.toLowerCase().includes('permission')) {
-        friendlyMsg =
-          'Save blocked by Firestore rules/permissions. Please sign in as an active Owner/Admin and retry.';
-      }
+      const existingDoc = editingId ? softwareList.find((s) => s.id === editingId) : undefined;
+      const allowedSoftwareKeys = new Set([
+        'id',
+        'name',
+        'slug',
+        'tagline',
+        'description',
+        'category',
+        'platform',
+        'fileType',
+        'version',
+        'fileSize',
+        'downloadUrl',
+        'thumbnailUrl',
+        'screenshots',
+        'installGuide',
+        'installGuideSteps',
+        'guideVideos',
+        'linkedSoftwareIds',
+        'licenseGroupId',
+        'price',
+        'pricingMode',
+        'currency',
+        'plans',
+        'generateLicenseKey',
+        'gracePeriodHours',
+        'maxDevices',
+        'maxTransfersPerMonth',
+        'downloadsCount',
+        'status',
+        'featured',
+        'createdAt',
+        'updatedAt',
+      ]);
+      const extraKeys = existingDoc
+        ? Object.keys(existingDoc).filter((k) => !allowedSoftwareKeys.has(k))
+        : [];
+      const extraHint =
+        extraKeys.length > 0 ? ` Extra field(s) in existing doc: ${extraKeys.join(', ')}.` : '';
+      const rulesHint =
+        fbCode === 'permission-denied'
+          ? ` Firestore rejected software/${docId} [permission-denied] (isValidSoftware rule check or published Rules mismatch).${extraHint}`
+          : '';
       console.error('Failed to save software:', {
         path: `software/${docId}`,
+        code: fbCode,
         error: rawMsg,
+        extraKeys,
+        installGuideStepsCount: cleanInstallGuideSteps.length,
+        plansCount: pricingFields.plans.length,
+        guideVideosCount: cleanGuideVideos.length,
       });
-      setUploadError(`Could not save changes: ${friendlyMsg}`);
+      setUploadError(
+        `Could not save changes${fbCode ? ` (${fbCode})` : ''}: ${rawMsg}${rulesHint}`
+      );
     } finally {
       setSavingSoftware(false);
     }
