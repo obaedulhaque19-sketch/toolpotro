@@ -25,6 +25,7 @@ interface SoftwareReviewsSectionProps {
   pricingMode: 'free' | 'paid_download' | 'freemium_license';
   prefillPasskey?: string;
   autoOpenForm?: boolean;
+  openTrigger?: number;
   onStatsChange?: (stats: { ratingAvg: number; ratingCount: number }) => void;
 }
 
@@ -142,6 +143,7 @@ export function SoftwareReviewsSection({
   pricingMode,
   prefillPasskey,
   autoOpenForm,
+  openTrigger,
   onStatsChange,
 }: SoftwareReviewsSectionProps) {
   const { language } = useApp();
@@ -205,6 +207,15 @@ export function SoftwareReviewsSection({
       setShowForm(true);
     }
   }, [autoOpenForm, softwareId]);
+
+  useEffect(() => {
+    if (!openTrigger) return;
+    if (prefillPasskey) {
+      setPasskey(prefillPasskey);
+    }
+    openAndFocusForm();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openTrigger]);
 
   useEffect(() => {
     setSubmitError(null);

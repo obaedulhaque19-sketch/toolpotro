@@ -87,7 +87,7 @@ export function SoftwareDetailPage() {
   const [appliedCoupon, setAppliedCoupon] = useState<CouponCode | null>(null);
   const [couponError, setCouponError] = useState<string | null>(null);
   const [checkingCoupon, setCheckingCoupon] = useState(false);
-  const [showCouponBox, setShowCouponBox] = useState(false);
+  const [showCheckoutCoupon, setShowCheckoutCoupon] = useState(false);
 
   const [downloading, setDownloading] = useState(false);
   const [downloadSuccess, setDownloadSuccess] = useState(false);
@@ -98,6 +98,7 @@ export function SoftwareDetailPage() {
   });
   const [issuedFreePasskey, setIssuedFreePasskey] = useState<string>('');
   const [copiedPasskey, setCopiedPasskey] = useState(false);
+  const [reviewTriggerCount, setReviewTriggerCount] = useState(0);
 
   // Payment Settings & Subscription Plans State
   const [paymentSettings, setPaymentSettings] = useState<PaymentDisplaySettings>({
@@ -421,8 +422,8 @@ export function SoftwareDetailPage() {
     });
   }, [item?.updatedAt]);
 
-  const handleApplyCoupon = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleApplyCoupon = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!item) return;
     const code = couponInput.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
     if (!code || code.length < 2) {
@@ -799,34 +800,35 @@ export function SoftwareDetailPage() {
       </Link>
 
       {/* Store-Style Hero Banner */}
-      <section className="rounded-2xl border border-teal-900/15 dark:border-teal-500/20 bg-gradient-to-br from-[#f2faf8]/95 via-[#e2f3ef]/95 to-[#cfeae3]/95 dark:from-[#081d22]/95 dark:via-[#061519]/95 dark:to-[#040e11]/95 backdrop-blur-xs p-6 sm:p-8 lg:p-10 shadow-sm">
-        <div className="flex flex-col md:flex-row items-center md:items-start gap-6 text-center md:text-left">
-          {/* Compact App Icon */}
-          <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl bg-[#dff0ec] dark:bg-[#0d262d] border border-teal-900/15 dark:border-teal-500/20 overflow-hidden shrink-0 flex items-center justify-center shadow-sm">
-            {item.thumbnailUrl && !iconError ? (
-              <img
-                src={item.thumbnailUrl}
-                alt={item.name}
-                loading="eager"
-                fetchPriority="high"
-                decoding="async"
-                referrerPolicy="no-referrer"
-                onError={() => setIconError(true)}
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <Package className="w-10 h-10 text-teal-700/70 dark:text-teal-300/70 stroke-[1.5]" />
-            )}
-          </div>
+      <section className="rounded-2xl border border-teal-900/15 dark:border-teal-500/20 bg-gradient-to-br from-[#f2faf8]/95 via-[#e2f3ef]/95 to-[#cfeae3]/95 dark:from-[#081d22]/95 dark:via-[#061519]/95 dark:to-[#040e11]/95 backdrop-blur-xs p-4 sm:p-6 md:p-8 lg:p-10 shadow-sm">
+        <div className="space-y-4">
+          {/* Top Row: Compact App Icon on left + Title/Meta/Tagline beside it on ALL screens (clean mobile Play-Store layout) */}
+          <div className="flex flex-row items-start gap-3.5 sm:gap-5 md:gap-6 text-left">
+            {/* Compact App Icon */}
+            <div className="w-[74px] h-[74px] sm:w-24 sm:h-24 rounded-2xl bg-[#dff0ec] dark:bg-[#0d262d] border border-teal-900/15 dark:border-teal-500/20 overflow-hidden shrink-0 flex items-center justify-center shadow-sm">
+              {item.thumbnailUrl && !iconError ? (
+                <img
+                  src={item.thumbnailUrl}
+                  alt={item.name}
+                  loading="eager"
+                  fetchPriority="high"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  onError={() => setIconError(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <Package className="w-9 h-9 sm:w-10 sm:h-10 text-teal-700/70 dark:text-teal-300/70 stroke-[1.5]" />
+              )}
+            </div>
 
-          {/* App Title, Meta, Tagline & Action Row */}
-          <div className="flex-1 min-w-0 space-y-4">
-            <div className="space-y-1.5">
-              <h1 className="font-display text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-[#062326] dark:text-white">
+            {/* App Title, Meta & Tagline */}
+            <div className="flex-1 min-w-0 space-y-1 sm:space-y-1.5 pt-0.5">
+              <h1 className="font-display text-xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-[#062326] dark:text-white leading-tight break-words">
                 {item.name}
               </h1>
 
-              <div className="flex flex-wrap items-center justify-center md:justify-start gap-2 text-xs font-mono text-[#2c595d] dark:text-teal-200/70">
+              <div className="flex flex-wrap items-center justify-start gap-x-1.5 gap-y-0.5 sm:gap-2 text-[11px] sm:text-xs font-mono text-[#2c595d] dark:text-teal-200/70">
                 <span>{item.platform}</span>
                 <span aria-hidden="true">·</span>
                 <span>{item.fileType}</span>
@@ -839,11 +841,17 @@ export function SoftwareDetailPage() {
                   {item.downloadsCount.toLocaleString()} {t.catalog.downloadsLabel}
                 </span>
               </div>
-            </div>
 
-            <p className="text-sm sm:text-base text-[#1c4448] dark:text-slate-300 max-w-2xl leading-relaxed mx-auto md:mx-0">
-              {item.tagline}
-            </p>
+              {item.tagline && (
+                <p className="text-xs sm:text-sm md:text-base text-[#1c4448] dark:text-slate-300 max-w-2xl leading-relaxed pt-0.5 line-clamp-2 sm:line-clamp-none">
+                  {item.tagline}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Lower Hero Area (full-width on mobile, aligned with text column on desktop md+) */}
+          <div className="space-y-3.5 md:pl-[120px]">
 
             {/* Other Platform Versions Switcher */}
             {linkedSoftwareItems.length > 0 && (
@@ -875,17 +883,17 @@ export function SoftwareDetailPage() {
               </div>
             )}
 
-            {/* Primary CTA Row */}
-            <div className="flex flex-wrap items-center justify-center md:justify-start gap-3 pt-1">
+            {/* Primary CTA Row: Mobile = [Download + Share] on row 1, [Buy License] full-width on row 2; Desktop = single row */}
+            <div className="flex flex-wrap items-center justify-start gap-2.5 sm:gap-3 pt-0.5">
               {pricingMode === 'free' && (
                 <button
                   type="button"
                   onClick={handleDirectDownload}
                   disabled={downloading}
-                  className="h-11 px-7 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer min-w-[200px]"
+                  className="order-1 flex-1 md:flex-none h-11 px-5 sm:px-7 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer md:min-w-[200px]"
                 >
-                  <Download className="w-4 h-4" />
-                  <span>
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span className="truncate">
                     {downloading
                       ? t.details.downloading
                       : `${t.details.directDownload} (${t.catalog.freeLabel})`}
@@ -898,10 +906,12 @@ export function SoftwareDetailPage() {
                   type="button"
                   onClick={handleDirectDownload}
                   disabled={downloading}
-                  className="h-11 px-7 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer min-w-[200px]"
+                  className="order-1 flex-1 md:flex-none h-11 px-5 sm:px-7 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer md:min-w-[200px]"
                 >
-                  <Download className="w-4 h-4" />
-                  <span>{downloading ? t.details.downloading : t.details.directDownload}</span>
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span className="truncate">
+                    {downloading ? t.details.downloading : t.details.directDownload}
+                  </span>
                 </button>
               )}
 
@@ -914,10 +924,10 @@ export function SoftwareDetailPage() {
                         ? setShowPlansModal(true)
                         : openCheckoutModal()
                     }
-                    className="h-11 px-7 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer min-w-[210px]"
+                    className="order-1 flex-1 md:flex-none h-11 px-5 sm:px-7 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer md:min-w-[210px]"
                   >
-                    <CreditCard className="w-4 h-4" />
-                    <span>
+                    <CreditCard className="w-4 h-4 shrink-0" />
+                    <span className="truncate">
                       {t.details.buyAndDownload} ({currencySymbol}{finalPrice})
                     </span>
                   </button>
@@ -925,9 +935,9 @@ export function SoftwareDetailPage() {
                     <button
                       type="button"
                       onClick={() => setShowLicenseUnlockBox((prev) => !prev)}
-                      className="h-11 px-4 rounded-xl border border-teal-800/25 dark:border-[#10d9a0]/35 bg-[#e6f5f1] hover:bg-[#d5ede7] dark:bg-[#0b2a30] dark:hover:bg-[#103840] text-[#073337] dark:text-[#2ee6b8] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      className="order-3 md:order-2 w-full md:w-auto h-11 px-4 rounded-xl border border-teal-800/25 dark:border-[#10d9a0]/35 bg-[#e6f5f1] hover:bg-[#d5ede7] dark:bg-[#0b2a30] dark:hover:bg-[#103840] text-[#073337] dark:text-[#2ee6b8] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                     >
-                      <KeyRound className="w-3.5 h-3.5" />
+                      <KeyRound className="w-3.5 h-3.5 shrink-0" />
                       <span>{t.details.unlockWithLicenseBtn}</span>
                     </button>
                   )}
@@ -939,10 +949,10 @@ export function SoftwareDetailPage() {
                   type="button"
                   onClick={handleDirectDownload}
                   disabled={downloading}
-                  className="h-11 px-7 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer min-w-[200px]"
+                  className="order-1 flex-1 md:flex-none h-11 px-5 sm:px-7 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer md:min-w-[200px]"
                 >
-                  <Download className="w-4 h-4" />
-                  <span>
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span className="truncate">
                     {downloading
                       ? t.details.downloading
                       : `${t.details.directDownload} (${t.catalog.freeLabel})`}
@@ -956,10 +966,12 @@ export function SoftwareDetailPage() {
                     type="button"
                     onClick={handleDirectDownload}
                     disabled={downloading}
-                    className="h-11 px-6 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer"
+                    className="order-1 flex-1 md:flex-none h-11 px-4 sm:px-6 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer"
                   >
-                    <Download className="w-4 h-4" />
-                    <span>{downloading ? t.details.downloading : t.details.downloadFreeVersion}</span>
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span className="truncate">
+                      {downloading ? t.details.downloading : t.details.downloadFreeVersion}
+                    </span>
                   </button>
 
                   {basePrice > 0 && (
@@ -970,10 +982,10 @@ export function SoftwareDetailPage() {
                           ? setShowPlansModal(true)
                           : openCheckoutModal()
                       }
-                      className="h-11 px-6 rounded-xl border border-teal-800/30 dark:border-[#10d9a0]/45 bg-[#07262a] hover:bg-[#0b3338] text-[#2ee6b8] dark:bg-[#0c2d33] dark:hover:bg-[#103b42] dark:text-[#2ee6b8] font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                      className="order-3 md:order-2 w-full md:w-auto h-11 px-5 sm:px-6 rounded-xl border border-teal-800/30 dark:border-[#10d9a0]/45 bg-[#07262a] hover:bg-[#0b3338] text-[#2ee6b8] dark:bg-[#0c2d33] dark:hover:bg-[#103b42] dark:text-[#2ee6b8] font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
                     >
-                      <KeyRound className="w-4 h-4" />
-                      <span>
+                      <KeyRound className="w-4 h-4 shrink-0" />
+                      <span className="truncate">
                         {t.details.buyLicense} ({currencySymbol}{finalPrice})
                       </span>
                     </button>
@@ -985,22 +997,11 @@ export function SoftwareDetailPage() {
                 type="button"
                 onClick={handleShare}
                 aria-label="Share"
-                className="h-11 px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/25 bg-[#f7fcfa] dark:bg-[#0b2329] text-[#062326] dark:text-teal-100 hover:bg-white dark:hover:bg-[#0f2e36] transition-colors inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
+                className="order-2 md:order-3 shrink-0 h-11 px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/25 bg-[#f7fcfa] dark:bg-[#0b2329] text-[#062326] dark:text-teal-100 hover:bg-white dark:hover:bg-[#0f2e36] transition-colors inline-flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
               >
                 <Share2 className="w-4 h-4" />
                 {copiedShare && <span>Copied</span>}
               </button>
-
-              {pricingMode !== 'free' && (
-                <button
-                  type="button"
-                  onClick={() => setShowCouponBox((prev) => !prev)}
-                  className="h-11 px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/25 bg-[#f7fcfa] dark:bg-[#0b2329] text-[#062326] dark:text-teal-100 hover:bg-white dark:hover:bg-[#0f2e36] transition-colors inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
-                >
-                  <Tag className="w-3.5 h-3.5" />
-                  <span>{t.details.applyCoupon}</span>
-                </button>
-              )}
             </div>
 
             {downloadSuccess && (
@@ -1033,57 +1034,21 @@ export function SoftwareDetailPage() {
                       {copiedPasskey ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                       <span>{copiedPasskey ? 'Copied' : 'Copy'}</span>
                     </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Collapsible Coupon Input */}
-            {(showCouponBox || appliedCoupon) && (
-              <div className="max-w-md mx-auto md:mx-0 pt-2">
-                {appliedCoupon ? (
-                  <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-teal-500/15 dark:bg-[#10d9a0]/15 border border-teal-700/25 dark:border-[#10d9a0]/30 text-xs">
-                    <span className="font-mono font-semibold text-[#062326] dark:text-[#2ee6b8]">
-                      {appliedCoupon.code} — {t.details.couponApplied} (
-                      {appliedCoupon.discountType === 'percentage'
-                        ? `${appliedCoupon.discountValue}%`
-                        : `${currencySymbol}${appliedCoupon.discountValue}`}
-                      )
-                    </span>
                     <button
                       type="button"
-                      onClick={() => {
-                        setAppliedCoupon(null);
-                        setCouponInput('');
-                      }}
-                      className="text-[#0d9488] dark:text-[#2ee6b8] hover:opacity-75 p-1 cursor-pointer"
-                      aria-label={t.details.removeCoupon}
+                      onClick={() => setReviewTriggerCount((c) => c + 1)}
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-[#07262a] hover:bg-[#0c3a40] dark:bg-[#10d9a0] dark:hover:bg-[#2ee6b8] text-[#2ee6b8] dark:text-slate-950 text-[10px] font-bold cursor-pointer transition-colors"
                     >
-                      <X className="w-4 h-4" />
+                      <Star className="w-3 h-3 fill-current" />
+                      <span>
+                        {language === 'bn'
+                          ? 'রিভিউ দিন'
+                          : language === 'hi'
+                          ? 'रिव्यू दें'
+                          : 'Write Review'}
+                      </span>
                     </button>
                   </div>
-                ) : (
-                  <form onSubmit={handleApplyCoupon} className="flex gap-2">
-                    <input
-                      type="text"
-                      value={couponInput}
-                      onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
-                      placeholder={t.details.couponPlaceholder}
-                      className="flex-1 h-10 px-3 rounded-xl border border-teal-900/20 dark:border-teal-500/25 bg-white/90 dark:bg-[#07181c] font-mono text-xs text-[#062326] dark:text-white placeholder:text-[#4e777b] dark:placeholder:text-teal-200/45 focus:outline-none focus:ring-2 focus:ring-teal-500"
-                    />
-                    <button
-                      type="submit"
-                      disabled={checkingCoupon || !couponInput.trim()}
-                      className="h-10 px-4 rounded-xl border border-teal-900/20 dark:border-teal-500/25 bg-[#07262a] text-[#2ee6b8] dark:bg-[#10d9a0] dark:text-slate-950 text-xs font-semibold hover:opacity-90 disabled:opacity-50 transition-colors shrink-0 cursor-pointer"
-                    >
-                      {t.details.applyCoupon}
-                    </button>
-                  </form>
-                )}
-                {couponError && (
-                  <p className="text-xs text-red-700 dark:text-red-400 mt-1.5 text-left">
-                    {couponError}
-                  </p>
                 )}
               </div>
             )}
@@ -1146,14 +1111,14 @@ export function SoftwareDetailPage() {
         aria-label="Software sections quick navigation"
         className="rounded-2xl border border-teal-900/15 dark:border-teal-500/20 bg-[#f2faf8]/92 dark:bg-[#081a1f]/92 backdrop-blur-xs p-2.5 sm:p-3 shadow-xs"
       >
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           {galleryImages.length > 0 && (
             <button
               type="button"
               onClick={() => scrollToSection('section-screenshots')}
-              className="h-9 px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/80 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="order-1 h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/80 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <ImageIcon className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8]" />
+              <ImageIcon className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8] shrink-0" />
               <span>{t.details.quickNavScreenshots}</span>
             </button>
           )}
@@ -1161,9 +1126,9 @@ export function SoftwareDetailPage() {
           <button
             type="button"
             onClick={() => scrollToSection('section-description')}
-            className="h-9 px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/80 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="order-2 h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/80 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
           >
-            <FileText className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8]" />
+            <FileText className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8] shrink-0" />
             <span>{t.details.quickNavDescription}</span>
           </button>
 
@@ -1171,9 +1136,9 @@ export function SoftwareDetailPage() {
             <button
               type="button"
               onClick={() => scrollToSection('section-install-guide')}
-              className="h-9 px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/80 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="order-3 h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/80 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <ListChecks className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8]" />
+              <ListChecks className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8] shrink-0" />
               <span>{t.details.quickNavInstallGuide}</span>
             </button>
           )}
@@ -1182,9 +1147,9 @@ export function SoftwareDetailPage() {
             <button
               type="button"
               onClick={() => scrollToSection('section-video-guides')}
-              className="h-9 px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/80 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="order-5 md:order-4 h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/80 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <Video className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8]" />
+              <Video className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8] shrink-0" />
               <span>{t.details.quickNavVideoGuide}</span>
               <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-teal-500/15 text-[#0d9488] dark:bg-[#10d9a0]/20 dark:text-[#2ee6b8] tabular-nums">
                 {validGuideVideos.length}
@@ -1195,9 +1160,9 @@ export function SoftwareDetailPage() {
           <button
             type="button"
             onClick={() => scrollToSection('section-reviews')}
-            className="h-9 px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/80 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="order-4 md:order-5 h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/80 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400" />
+            <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0" />
             <span>
               {language === 'bn' ? 'রিভিউ' : language === 'hi' ? 'रिव्यू' : 'Reviews'}
             </span>
@@ -1208,63 +1173,68 @@ export function SoftwareDetailPage() {
             )}
           </button>
 
-          <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
-            {pricingMode !== 'free' &&
-              ((item.plans && item.plans.length > 0) || item.price > 0) && (
-                <button
-                  type="button"
-                  onClick={() => setShowPlansModal(true)}
-                  className="h-9 px-3.5 rounded-xl border border-teal-800/25 dark:border-[#10d9a0]/35 bg-white/85 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8]" />
-                  <span>{t.details.quickNavPlans}</span>
-                  {item.plans && item.plans.length > 0 && (
-                    <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-teal-500/15 text-[#0d9488] dark:bg-[#10d9a0]/20 dark:text-[#2ee6b8] tabular-nums">
-                      {item.plans.length}
-                    </span>
-                  )}
-                </button>
-              )}
-
-            {pricingMode !== 'free' && finalPrice > 0 ? (
+          {pricingMode !== 'free' &&
+            ((item.plans && item.plans.length > 0) || item.price > 0) && (
               <button
                 type="button"
-                onClick={() =>
-                  item.plans && item.plans.length > 1
-                    ? setShowPlansModal(true)
-                    : openCheckoutModal()
-                }
-                className="h-9 px-4 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                onClick={() => setShowPlansModal(true)}
+                className="order-6 md:ml-auto h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-xl border border-teal-800/25 dark:border-[#10d9a0]/35 bg-white/85 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
-                <CreditCard className="w-3.5 h-3.5" />
-                <span>
-                  {t.details.quickNavCheckout} ({currencySymbol}{finalPrice})
-                </span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handleDirectDownload}
-                disabled={downloading}
-                className="h-9 px-4 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>
-                  {t.details.quickNavDownload} ({t.catalog.freeLabel})
-                </span>
+                <Sparkles className="w-3.5 h-3.5 text-[#0d9488] dark:text-[#2ee6b8] shrink-0" />
+                <span>{t.details.quickNavPlans}</span>
+                {item.plans && item.plans.length > 0 && (
+                  <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-teal-500/15 text-[#0d9488] dark:bg-[#10d9a0]/20 dark:text-[#2ee6b8] tabular-nums">
+                    {item.plans.length}
+                  </span>
+                )}
               </button>
             )}
 
-            {(pricingMode !== 'free' || item.generateLicenseKey) && (
-              <Link
-                to="/license"
-                className="h-9 px-3.5 rounded-xl border border-teal-800/25 dark:border-[#10d9a0]/35 bg-[#e6f5f1] hover:bg-[#d5ede7] dark:bg-[#0b2a30] dark:hover:bg-[#103840] text-[#073337] dark:text-[#2ee6b8] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                <span>{t.details.checkLicenseStatus}</span>
-              </Link>
-            )}
-          </div>
+          {/* Clean mobile row break so License Status + Checkout sit together on the bottom row */}
+          <div className="order-7 w-full h-0 -my-0.5 md:hidden" aria-hidden="true" />
+
+          {pricingMode !== 'free' && finalPrice > 0 ? (
+            <button
+              type="button"
+              onClick={() =>
+                item.plans && item.plans.length > 1
+                  ? setShowPlansModal(true)
+                  : openCheckoutModal()
+              }
+              className={`order-9 md:order-7 flex-1 md:flex-none h-9 px-3 sm:px-4 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                !((item.plans && item.plans.length > 0) || item.price > 0)
+                  ? 'md:ml-auto'
+                  : ''
+              }`}
+            >
+              <CreditCard className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                {t.details.quickNavCheckout} ({currencySymbol}{finalPrice})
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleDirectDownload}
+              disabled={downloading}
+              className="order-9 md:order-7 md:ml-auto flex-1 md:flex-none h-9 px-3 sm:px-4 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] text-white dark:bg-[#10d9a0] dark:hover:bg-[#0ec28f] dark:text-slate-950 text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                {t.details.quickNavDownload} ({t.catalog.freeLabel})
+              </span>
+            </button>
+          )}
+
+          {(pricingMode !== 'free' || item.generateLicenseKey) && (
+            <Link
+              to="/license"
+              className="order-8 h-9 px-2.5 sm:px-3.5 rounded-xl border border-teal-800/25 dark:border-[#10d9a0]/35 bg-[#e6f5f1] hover:bg-[#d5ede7] dark:bg-[#0b2a30] dark:hover:bg-[#103840] text-[#073337] dark:text-[#2ee6b8] text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            >
+              <KeyRound className="w-3.5 h-3.5 shrink-0" />
+              <span>{t.details.checkLicenseStatus}</span>
+            </Link>
+          )}
         </div>
       </nav>
 
@@ -1579,6 +1549,7 @@ export function SoftwareDetailPage() {
         pricingMode={pricingMode}
         prefillPasskey={issuedFreePasskey || navReviewState?.prefillReviewKey || ''}
         autoOpenForm={Boolean(navReviewState?.openReviewForm)}
+        openTrigger={reviewTriggerCount}
         onStatsChange={setReviewStats}
       />
 
@@ -1770,7 +1741,10 @@ export function SoftwareDetailPage() {
                   {orderResult ? t.details.orderSuccessTitle : t.details.checkoutTitle}
                 </h2>
                 <p className="text-xs text-[#2c595d] dark:text-teal-200/70 mt-0.5">
-                  {item.name} {selectedPlan ? `· ${selectedPlan.name}` : ''}
+                  {item.name}
+                  {selectedPlan
+                    ? ` · ${selectedPlan.name}${selectedPlan.durationDays ? ` (${selectedPlan.durationDays} Days)` : ''}`
+                    : ''}
                 </p>
               </div>
               <button
@@ -1877,46 +1851,117 @@ export function SoftwareDetailPage() {
                   {t.details.checkoutSubtitle}
                 </p>
 
-                {/* Package Switcher inside modal if multiple plans */}
-                {item.plans && item.plans.length > 0 && (
-                  <div className="grid grid-cols-2 gap-2">
-                    {item.plans.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => setSelectedPlanId(p.id)}
-                        className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
-                          selectedPlan?.id === p.id
-                            ? 'border-[#0d9488] dark:border-[#10d9a0] bg-teal-500/10 dark:bg-[#10d9a0]/15'
-                            : 'border-teal-900/15 dark:border-teal-500/20 bg-white/80 dark:bg-[#051114]'
-                        }`}
-                      >
-                        <div className="text-xs font-semibold text-[#062326] dark:text-white truncate">
-                          {p.name}
-                        </div>
-                        <div className="font-mono text-sm font-bold text-[#0d9488] dark:text-[#2ee6b8]">
-                          {currencySymbol}{p.price}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {/* Total Payable Strip */}
-                <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#dff0ec] dark:bg-[#0c262d] border border-teal-900/15 dark:border-teal-500/20">
-                  <span className="text-xs font-semibold text-[#062326] dark:text-teal-100">
-                    {t.details.finalPrice} {appliedCoupon ? `(${appliedCoupon.code})` : ''}
-                  </span>
-                  <div className="flex items-center gap-2 font-mono">
-                    {appliedCoupon && basePrice !== finalPrice && (
-                      <span className="text-xs line-through text-[#4e777b] dark:text-teal-200/50">
-                        {currencySymbol}{basePrice}
-                      </span>
-                    )}
-                    <span className="text-lg font-bold text-[#062326] dark:text-[#2ee6b8]">
-                      {currencySymbol}{finalPrice}
+                {/* Final Price Summary with compact collapsible Coupon toggle below */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#dff0ec] dark:bg-[#0c262d] border border-teal-900/15 dark:border-teal-500/20">
+                    <span className="text-xs font-semibold text-[#062326] dark:text-teal-100">
+                      {t.details.finalPrice} {appliedCoupon ? `(${appliedCoupon.code})` : ''}
                     </span>
+                    <div className="flex items-center gap-2 font-mono">
+                      {appliedCoupon && basePrice !== finalPrice && (
+                        <span className="text-xs line-through text-[#4e777b] dark:text-teal-200/50">
+                          {currencySymbol}{basePrice}
+                        </span>
+                      )}
+                      <span className="text-lg font-bold text-[#062326] dark:text-[#2ee6b8]">
+                        {currencySymbol}{finalPrice}
+                      </span>
+                    </div>
                   </div>
+
+                  {/* Subtle expandable Coupon trigger (Namecheap / Daraz style) */}
+                  {appliedCoupon ? (
+                    <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-emerald-500/10 dark:bg-[#10d9a0]/12 border border-emerald-600/25 dark:border-[#10d9a0]/30 text-[11px]">
+                      <span className="inline-flex items-center gap-1.5 font-mono font-semibold text-emerald-900 dark:text-[#2ee6b8]">
+                        <Tag className="w-3 h-3" />
+                        <span>
+                          {appliedCoupon.code} — {t.details.couponApplied} (
+                          {appliedCoupon.discountType === 'percentage'
+                            ? `${appliedCoupon.discountValue}%`
+                            : `${currencySymbol}${appliedCoupon.discountValue}`}
+                          )
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAppliedCoupon(null);
+                          setCouponInput('');
+                          setCouponError(null);
+                          setShowCheckoutCoupon(false);
+                        }}
+                        className="text-emerald-800 dark:text-[#2ee6b8] hover:opacity-75 p-0.5 cursor-pointer"
+                        aria-label={t.details.removeCoupon}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : !showCheckoutCoupon ? (
+                    <div className="flex justify-end px-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowCheckoutCoupon(true);
+                          setCouponError(null);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0d9488] dark:text-[#2ee6b8] hover:underline cursor-pointer"
+                      >
+                        <Tag className="w-3 h-3" />
+                        <span>
+                          {language === 'bn'
+                            ? 'কুপন কোড ব্যবহার করুন'
+                            : language === 'hi'
+                            ? 'कूपन कोड उपयोग करें'
+                            : 'Use coupon code'}
+                        </span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={couponInput}
+                          onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              if (couponInput.trim() && !checkingCoupon) {
+                                void handleApplyCoupon();
+                              }
+                            }
+                          }}
+                          autoFocus
+                          placeholder={t.details.couponPlaceholder}
+                          className="flex-1 h-8 px-2.5 rounded-lg border border-teal-900/20 dark:border-teal-500/25 bg-white dark:bg-[#06181d] font-mono text-[11px] text-[#062326] dark:text-white placeholder:text-[#4e777b] dark:placeholder:text-teal-200/45 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleApplyCoupon()}
+                          disabled={checkingCoupon || !couponInput.trim()}
+                          className="h-8 px-3 rounded-lg bg-[#07262a] text-[#2ee6b8] dark:bg-[#10d9a0] dark:text-slate-950 text-[11px] font-semibold hover:opacity-90 disabled:opacity-50 transition-colors shrink-0 cursor-pointer"
+                        >
+                          {checkingCoupon ? '...' : t.details.applyCoupon}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowCheckoutCoupon(false);
+                            setCouponError(null);
+                          }}
+                          className="h-8 w-8 rounded-lg border border-teal-900/15 dark:border-teal-500/20 text-[#4e777b] dark:text-teal-200/70 hover:bg-teal-900/5 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                          aria-label="Close coupon input"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      {couponError && (
+                        <p className="text-[11px] text-red-700 dark:text-red-400 px-0.5">
+                          {couponError}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Payment Method Selector */}
