@@ -339,7 +339,7 @@ service cloud.firestore {
         'createdAt'
       ]) &&
       data.action is string && data.action.size() >= 1 && data.action.size() <= 60 &&
-      data.targetType in ['software', 'order', 'license', 'coupon', 'sms'] &&
+      data.targetType in ['software', 'order', 'license', 'coupon', 'sms', 'review'] &&
       data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
       data.targetLabel is string && data.targetLabel.size() >= 1 && data.targetLabel.size() <= 160 &&
       data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
@@ -512,6 +512,34 @@ service cloud.firestore {
         isValidSettings(incoming()) &&
         (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
       allow delete: if isOwner() && isValidId(settingId);
+    }
+
+    match /reviews/{reviewId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() &&
+        isValidId(reviewId) &&
+        incoming().keys().hasAll([
+          'softwareId', 'softwareName', 'reviewerName', 'rating',
+          'comment', 'avatarSeed', 'sourceType', 'passkeyRef',
+          'verified', 'status', 'createdAtMs', 'updatedAtMs'
+        ]) &&
+        incoming().keys().hasOnly([
+          'softwareId', 'softwareName', 'reviewerName', 'reviewerEmail',
+          'maskedEmail', 'rating', 'comment', 'avatarSeed', 'sourceType',
+          'passkeyRef', 'verified', 'status', 'adminReply', 'createdAtMs', 'updatedAtMs'
+        ]) &&
+        isValidId(incoming().softwareId) &&
+        incoming().reviewerName is string && incoming().reviewerName.size() >= 1 && incoming().reviewerName.size() <= 80 &&
+        incoming().rating is int && incoming().rating >= 1 && incoming().rating <= 5 &&
+        incoming().comment is string && incoming().comment.size() >= 1 && incoming().comment.size() <= 1500 &&
+        incoming().sourceType in ['paid_license', 'free_passkey'] &&
+        incoming().status in ['published', 'hidden'] &&
+        incoming().verified is bool;
+      allow delete: if isAdmin() && isValidId(reviewId);
+    }
+
+    match /reviewTokens/{tokenCode} {
+      allow read, write: if false;
     }
   }
 }

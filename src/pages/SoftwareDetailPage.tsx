@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   collection,
   doc,
@@ -39,6 +39,7 @@ import {
   Image as ImageIcon,
   FileText,
   ListChecks,
+  Star,
   Video,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -47,6 +48,7 @@ import { PaymentBrandLogo, SendMoneyInstruction } from '../components/PaymentBra
 import { PlatformIcon } from '../components/PlatformIcon';
 import { LiteYouTubeEmbed } from '../components/LiteYouTubeEmbed';
 import { SmartImage } from '../components/SmartImage';
+import { SoftwareReviewsSection } from '../components/SoftwareReviewsSection';
 import { extractYouTubeVideoId, toSafeYouTubeEmbedUrl } from '../utils/youtube';
 import { isSafeInstallGuideImageUrl, parseInstallGuideStepItems } from '../utils/installGuide';
 import { getPlanBadgeText, getPlanHighlightMeta, hasCompareAtPrice } from '../utils/plans';
@@ -70,8 +72,10 @@ function generateLicenseKeyCode(): string {
 export function SoftwareDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
+  const location = useLocation();
   const navigate = useNavigate();
   const { t, language } = useApp();
+  const navReviewState = (location.state as { prefillReviewKey?: string; openReviewForm?: boolean } | null) || null;
 
   const [item, setItem] = useState<SoftwareItem | null>(null);
   const [relatedItems, setRelatedItems] = useState<SoftwareItem[]>([]);
@@ -88,6 +92,12 @@ export function SoftwareDetailPage() {
   const [downloading, setDownloading] = useState(false);
   const [downloadSuccess, setDownloadSuccess] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
+  const [reviewStats, setReviewStats] = useState<{ ratingAvg: number; ratingCount: number }>({
+    ratingAvg: 0,
+    ratingCount: 0,
+  });
+  const [issuedFreePasskey, setIssuedFreePasskey] = useState<string>('');
+  const [copiedPasskey, setCopiedPasskey] = useState(false);
 
   // Payment Settings & Subscription Plans State
   const [paymentSettings, setPaymentSettings] = useState<PaymentDisplaySettings>({
@@ -327,6 +337,14 @@ export function SoftwareDetailPage() {
     }
   };
 
+  useEffect(() => {
+    if (!item || location.hash !== '#section-reviews') return;
+    const timer = window.setTimeout(() => {
+      scrollToSection('section-reviews');
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [item, location.hash]);
+
   // Keyboard navigation + priority preloading for current and adjacent lightbox screenshots
   useEffect(() => {
     if (lightboxIndex === null || galleryImages.length === 0) return;
@@ -516,6 +534,22 @@ export function SoftwareDetailPage() {
 
       triggerFileDownload();
       setDownloadSuccess(true);
+
+      // Non-blocking: issue a single-use free review passkey for free / freemium downloads
+      if (pricingMode === 'free' || pricingMode === 'freemium_license') {
+        fetch('/api/reviews/issue-free-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ softwareId: item.id }),
+        })
+          .then((r) => r.json())
+          .then((data: { ok?: boolean; token?: string }) => {
+            if (data?.ok && data.token) {
+              setIssuedFreePasskey(data.token);
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `software/${item.id}`);
     } finally {
@@ -970,9 +1004,37 @@ export function SoftwareDetailPage() {
             </div>
 
             {downloadSuccess && (
-              <div className="inline-flex items-center gap-2 text-xs text-teal-800 dark:text-[#2ee6b8] bg-teal-500/15 dark:bg-[#10d9a0]/15 border border-teal-700/20 dark:border-[#10d9a0]/30 px-3 py-2 rounded-lg">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>{t.details.downloadStarted}</span>
+              <div className="inline-flex flex-col items-start gap-2 text-xs text-teal-800 dark:text-[#2ee6b8] bg-teal-500/15 dark:bg-[#10d9a0]/15 border border-teal-700/20 dark:border-[#10d9a0]/30 px-3 py-2 rounded-lg">
+                <div className="inline-flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{t.details.downloadStarted}</span>
+                </div>
+                {issuedFreePasskey && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-teal-700/15 dark:border-[#10d9a0]/20 w-full">
+                    <span className="text-[11px] font-medium text-[#062326] dark:text-teal-100">
+                      {language === 'bn'
+                        ? 'রিভিউ পাসকি:'
+                        : language === 'hi'
+                        ? 'रिव्यू पासकी:'
+                        : 'Review Passkey:'}
+                    </span>
+                    <code className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-white/80 dark:bg-[#061519] text-[#062326] dark:text-[#2ee6b8] select-all">
+                      {issuedFreePasskey}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(issuedFreePasskey);
+                        setCopiedPasskey(true);
+                        setTimeout(() => setCopiedPasskey(false), 1800);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-700 hover:bg-teal-800 text-white text-[10px] font-semibold cursor-pointer"
+                    >
+                      {copiedPasskey ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedPasskey ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1129,6 +1191,22 @@ export function SoftwareDetailPage() {
               </span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => scrollToSection('section-reviews')}
+            className="h-9 px-3.5 rounded-xl border border-teal-900/15 dark:border-teal-500/20 bg-white/80 hover:bg-white dark:bg-[#0c2329] dark:hover:bg-[#103038] text-[#062326] dark:text-teal-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400" />
+            <span>
+              {language === 'bn' ? 'রিভিউ' : language === 'hi' ? 'रिव्यू' : 'Reviews'}
+            </span>
+            {reviewStats.ratingCount > 0 && (
+              <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:bg-amber-400/20 dark:text-amber-300 tabular-nums">
+                {reviewStats.ratingAvg.toFixed(1)}/5 ({reviewStats.ratingCount})
+              </span>
+            )}
+          </button>
 
           <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
             {pricingMode !== 'free' &&
@@ -1493,6 +1571,16 @@ export function SoftwareDetailPage() {
           )}
         </aside>
       </div>
+
+      {/* Customer Reviews (placed at the very bottom below Screenshots, Description, Install Guide & Video Guides) */}
+      <SoftwareReviewsSection
+        softwareId={item.id}
+        softwareName={item.name}
+        pricingMode={pricingMode}
+        prefillPasskey={issuedFreePasskey || navReviewState?.prefillReviewKey || ''}
+        autoOpenForm={Boolean(navReviewState?.openReviewForm)}
+        onStatsChange={setReviewStats}
+      />
 
       {/* Professional Subscription Plans Modal (opened from quick-nav Plans button or multi-plan Buy buttons) */}
       {showPlansModal && pricingMode !== 'free' && (() => {

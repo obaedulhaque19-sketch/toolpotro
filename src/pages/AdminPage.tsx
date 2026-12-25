@@ -63,6 +63,7 @@ import { db, handleFirestoreError, OperationType, OWNER_EMAILS } from '../lib/fi
 import { seedStarterCatalog } from '../lib/seedData';
 import { useApp } from '../context/AppContext';
 import { PlatformIcon } from '../components/PlatformIcon';
+import { AdminReviewsTab } from '../components/AdminReviewsTab';
 import { extractYouTubeVideoId } from '../utils/youtube';
 import { optimizeImageToWebP } from '../utils/imageOptimize';
 import {
@@ -112,7 +113,8 @@ type AdminTab =
   | 'heroBanner'
   | 'seoSettings'
   | 'licenses'
-  | 'team';
+  | 'team'
+  | 'reviews';
 
 const DEFAULT_CONTACT_EMAIL = 'obaedulhaque19@gmail.com';
 const DEFAULT_FACEBOOK_URL = 'https://www.facebook.com/toolpotro';
@@ -2445,6 +2447,21 @@ export function AdminPage() {
         await batch.commit();
         void invalidateServerLicenseCache(log.targetId);
         showModBanner('success', `Restored license "${log.targetLabel}".`);
+      } else if (log.targetType === 'review' && beforeObj) {
+        const idToken = await user.getIdToken();
+        const restoreRes = await fetch('/api/admin/reviews/restore', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ review: beforeObj }),
+        });
+        if (!restoreRes.ok) {
+          const errJson = (await restoreRes.json().catch(() => ({}))) as { message?: string };
+          throw new Error(errJson.message || 'Could not restore review.');
+        }
+        showModBanner('success', `Restored review "${log.targetLabel}".`);
       }
 
       await updateDoc(doc(db, 'auditLogs', log.id), {
@@ -2846,8 +2863,9 @@ export function AdminPage() {
                   'seoSettings',
                   'licenses',
                   'team',
+                  'reviews',
                 ]
-              : ['software', 'payments', 'coupons', 'analytics', 'licenses']) as AdminTab[]
+              : ['software', 'payments', 'coupons', 'analytics', 'licenses', 'reviews']) as AdminTab[]
           ).map((tab) => (
             <button
               key={tab}
@@ -4789,6 +4807,15 @@ export function AdminPage() {
             })()}
           </div>
         </div>
+      )}
+
+      {/* Owner & Moderator Reviews Management Tab */}
+      {activeTab === 'reviews' && user && (
+        <AdminReviewsTab
+          getAuthToken={() => user.getIdToken()}
+          softwareList={softwareList}
+          onLogModeratorAction={logModeratorAction}
+        />
       )}
 
       {/* Software Add/Edit Modal */}

@@ -254,7 +254,7 @@
       "type": "object",
       "properties": {
         "action": { "type": "string", "minLength": 1, "maxLength": 60 },
-        "targetType": { "type": "string", "enum": ["software", "order", "license", "coupon", "sms"] },
+        "targetType": { "type": "string", "enum": ["software", "order", "license", "coupon", "sms", "review"] },
         "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "targetLabel": { "type": "string", "minLength": 1, "maxLength": 160 },
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -298,6 +298,56 @@
         "defaultGraceHours": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       }
+    },
+    "SoftwareReview": {
+      "title": "SoftwareReview",
+      "description": "Passkey- or license-verified customer review. Public reads are served via server-side cached API without raw email or passkey.",
+      "type": "object",
+      "properties": {
+        "softwareId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "softwareName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "reviewerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "reviewerEmail": { "type": "string", "maxLength": 200 },
+        "maskedEmail": { "type": "string", "maxLength": 120 },
+        "rating": { "type": "integer" },
+        "comment": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "avatarSeed": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "sourceType": { "type": "string", "enum": ["paid_license", "free_passkey"] },
+        "passkeyRef": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "verified": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["published", "hidden"] },
+        "adminReply": { "type": "string", "maxLength": 1000 },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": [
+        "softwareId",
+        "softwareName",
+        "reviewerName",
+        "rating",
+        "comment",
+        "avatarSeed",
+        "sourceType",
+        "passkeyRef",
+        "verified",
+        "status",
+        "createdAtMs",
+        "updatedAtMs"
+      ]
+    },
+    "ReviewToken": {
+      "title": "ReviewToken",
+      "description": "Server-issued single-use review passkey generated after a free software download.",
+      "type": "object",
+      "properties": {
+        "token": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "softwareId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "softwareName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "used": { "type": "boolean" },
+        "usedByReviewId": { "type": "string", "maxLength": 128 },
+        "createdAtMs": { "type": "integer" }
+      },
+      "required": ["token", "softwareId", "softwareName", "used", "createdAtMs"]
     }
   },
   "firestore": {
@@ -336,6 +386,14 @@
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/SiteSettings" },
       "description": "Publicly readable site configuration (hero banner, contact info, payment numbers); owner-only write."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/SoftwareReview" },
+      "description": "Customer reviews with PII protected; admin-only direct read/write, public served via cached server API."
+    },
+    "/reviewTokens/{tokenCode}": {
+      "schema": { "$ref": "#/entities/ReviewToken" },
+      "description": "Single-use free download review passkeys; strictly server-side managed."
     }
   }
 }

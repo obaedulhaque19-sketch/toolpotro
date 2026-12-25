@@ -51,6 +51,7 @@ interface PublicSoftwareMeta {
   description: string;
   thumbnailUrl: string;
   licenseGroupId: string;
+  linkedSoftwareIds: string[];
   price: number;
   maxTransfersPerMonth?: number;
   downloadsCount: number;
@@ -90,7 +91,12 @@ async function fetchPublicSoftwareMeta(softwareId: string): Promise<PublicSoftwa
     const docJson = (await resp.json()) as {
       fields?: Record<
         string,
-        { stringValue?: string; integerValue?: string; doubleValue?: number }
+        {
+          stringValue?: string;
+          integerValue?: string;
+          doubleValue?: number;
+          arrayValue?: { values?: Array<{ stringValue?: string }> };
+        }
       >;
     };
     const fields = docJson.fields;
@@ -98,6 +104,12 @@ async function fetchPublicSoftwareMeta(softwareId: string): Promise<PublicSoftwa
       softwareMetaCache.set(softwareId, { expiresAt: now + 30_000, data: null });
       return null;
     }
+
+    const linkedSoftwareIds = Array.isArray(fields.linkedSoftwareIds?.arrayValue?.values)
+      ? fields.linkedSoftwareIds.arrayValue.values
+          .map((v) => String(v?.stringValue || '').trim())
+          .filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id))
+      : [];
 
     const item: PublicSoftwareMeta = {
       id: softwareId,
@@ -111,6 +123,7 @@ async function fetchPublicSoftwareMeta(softwareId: string): Promise<PublicSoftwa
       description: fields.description?.stringValue || '',
       thumbnailUrl: fields.thumbnailUrl?.stringValue || '',
       licenseGroupId: fields.licenseGroupId?.stringValue?.trim() || '',
+      linkedSoftwareIds,
       price: Number(fields.price?.doubleValue ?? fields.price?.integerValue ?? 0),
       maxTransfersPerMonth:
         fields.maxTransfersPerMonth !== undefined
@@ -4015,6 +4028,770 @@ async function startServer() {
   app.get('/api/license/verify', publicApiLimiter, handleLicenseVerify);
   app.post('/api/license/verify', publicApiLimiter, express.json({ limit: '8kb' }), handleLicenseVerify);
 
+  // ---------------------------------------------------------------------------
+  // Verified Customer Reviews APIs (24h in-memory cache to minimize Firestore reads)
+  // ---------------------------------------------------------------------------
+  interface StoredReviewDoc {
+    id: string;
+    softwareId: string;
+    softwareName: string;
+    reviewerName: string;
+    reviewerEmail: string;
+    maskedEmail: string;
+    rating: number;
+    comment: string;
+    avatarSeed: string;
+    sourceType: 'paid_license' | 'free_passkey';
+    passkeyRef: string;
+    verified: boolean;
+    status: 'published' | 'hidden';
+    adminReply: string;
+    createdAtMs: number;
+    updatedAtMs: number;
+  }
+
+  const REVIEWS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+  let reviewsCache: { expiresAtMs: number; items: StoredReviewDoc[] } | null = null;
+  let reviewsFetchPromise: Promise<StoredReviewDoc[]> | null = null;
+  const reviewKeyLocks = new Map<string, Promise<void>>();
+
+  async function withReviewKeyLock<T>(keyRaw: string, fn: () => Promise<T>): Promise<T> {
+    const key = keyRaw.toUpperCase().trim() || '__empty__';
+    const prev = reviewKeyLocks.get(key) || Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((res) => {
+      release = res;
+    });
+    const chain = prev.then(() => gate);
+    reviewKeyLocks.set(key, chain);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (reviewKeyLocks.get(key) === chain) {
+        reviewKeyLocks.delete(key);
+      }
+    }
+  }
+
+  function maskReviewerEmail(raw?: string): string {
+    const clean = String(raw || '').trim().toLowerCase();
+    if (!clean || !clean.includes('@')) return '';
+    const [local, domain] = clean.split('@');
+    if (!local || !domain) return '';
+    const prefix = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+    return `${prefix}***@${domain}`;
+  }
+
+  function generateFreeReviewToken(): string {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const bytes = crypto.randomBytes(8);
+    let out = '';
+    for (let i = 0; i < 8; i++) {
+      out += chars[bytes[i] % chars.length];
+      if (i === 3) out += '-';
+    }
+    return `TP-REV-${out}`;
+  }
+
+  function parseReviewDoc(docName: string, f?: Record<string, FirestoreRestValue>): StoredReviewDoc | null {
+    if (!f) return null;
+    const id = docName.split('/').pop() || '';
+    if (!id) return null;
+    const ratingRaw = Math.round(readNum(f.rating, 5));
+    const rating = Math.max(1, Math.min(5, ratingRaw));
+    const sourceRaw = f.sourceType?.stringValue;
+    const sourceType: 'paid_license' | 'free_passkey' =
+      sourceRaw === 'paid_license' ? 'paid_license' : 'free_passkey';
+    const statusRaw = f.status?.stringValue;
+    const status: 'published' | 'hidden' = statusRaw === 'hidden' ? 'hidden' : 'published';
+    return {
+      id,
+      softwareId: String(f.softwareId?.stringValue || '').trim(),
+      softwareName: String(f.softwareName?.stringValue || '').trim(),
+      reviewerName: String(f.reviewerName?.stringValue || '').trim(),
+      reviewerEmail: String(f.reviewerEmail?.stringValue || '').trim(),
+      maskedEmail: String(f.maskedEmail?.stringValue || '').trim(),
+      rating,
+      comment: String(f.comment?.stringValue || '').trim(),
+      avatarSeed: String(f.avatarSeed?.stringValue || id).trim(),
+      sourceType,
+      passkeyRef: String(f.passkeyRef?.stringValue || '').trim(),
+      verified: Boolean(f.verified?.booleanValue),
+      status,
+      adminReply: String(f.adminReply?.stringValue || '').trim(),
+      createdAtMs: Math.max(0, Math.floor(readNum(f.createdAtMs, 0))),
+      updatedAtMs: Math.max(0, Math.floor(readNum(f.updatedAtMs, 0))),
+    };
+  }
+
+  async function loadAllReviewsCached(forceRefresh = false): Promise<StoredReviewDoc[]> {
+    const now = Date.now();
+    if (!forceRefresh && reviewsCache && reviewsCache.expiresAtMs > now) {
+      return reviewsCache.items;
+    }
+    if (!forceRefresh && reviewsFetchPromise) {
+      return reviewsFetchPromise;
+    }
+
+    const fetcher = (async () => {
+      const cfg = getFirebasePublicConfig();
+      const token = await getFirebaseAdminAccessToken();
+      if (!cfg.projectId || !token) {
+        return reviewsCache?.items || [];
+      }
+      const docRoot = `projects/${cfg.projectId}/databases/${cfg.databaseId}/documents`;
+      const all: StoredReviewDoc[] = [];
+      let pageToken = '';
+      for (let guard = 0; guard < 10; guard++) {
+        const url = `https://firestore.googleapis.com/v1/${docRoot}/reviews?pageSize=300${
+          pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''
+        }`;
+        const resp = await fetch(url, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!resp.ok) break;
+        const json = (await resp.json()) as {
+          documents?: Array<{ name: string; fields?: Record<string, FirestoreRestValue> }>;
+          nextPageToken?: string;
+        };
+        for (const docItem of json.documents || []) {
+          const parsed = parseReviewDoc(docItem.name, docItem.fields);
+          if (parsed) all.push(parsed);
+        }
+        if (!json.nextPageToken) break;
+        pageToken = json.nextPageToken;
+      }
+      all.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      reviewsCache = { expiresAtMs: Date.now() + REVIEWS_CACHE_TTL_MS, items: all };
+      return all;
+    })();
+
+    reviewsFetchPromise = fetcher;
+    try {
+      return await fetcher;
+    } finally {
+      if (reviewsFetchPromise === fetcher) {
+        reviewsFetchPromise = null;
+      }
+    }
+  }
+
+  function toPublicReview(r: StoredReviewDoc) {
+    return {
+      id: r.id,
+      softwareId: r.softwareId,
+      reviewerName: r.reviewerName,
+      maskedEmail: r.maskedEmail,
+      rating: r.rating,
+      comment: r.comment,
+      avatarSeed: r.avatarSeed,
+      sourceType: r.sourceType,
+      verified: r.verified,
+      ...(r.adminReply ? { adminReply: r.adminReply } : {}),
+    };
+  }
+
+  function computeSoftwareReviewStats(items: StoredReviewDoc[], softwareId: string) {
+    const published = items.filter((r) => r.softwareId === softwareId && r.status === 'published');
+    const dist: Record<string, number> = { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 };
+    let sum = 0;
+    for (const r of published) {
+      const k = String(Math.max(1, Math.min(5, Math.round(r.rating))));
+      dist[k] = (dist[k] || 0) + 1;
+      sum += r.rating;
+    }
+    const count = published.length;
+    const avg = count > 0 ? Math.round((sum / count) * 10) / 10 : 0;
+    return { published, ratingAvg: avg, ratingCount: count, distribution: dist };
+  }
+
+  // Issue a single-use review passkey after a free or freemium software download
+  app.post(
+    '/api/reviews/issue-free-token',
+    publicApiLimiter,
+    express.json({ limit: '4kb' }),
+    async (req, res) => {
+      const softwareId = String(req.body?.softwareId || '').trim();
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(softwareId)) {
+        return res.status(400).json({ error: 'invalid_software', message: 'Invalid software ID.' });
+      }
+      const sw = await fetchSoftwareDocFresh(softwareId);
+      if (!sw || sw.status !== 'active') {
+        return res.status(404).json({ error: 'not_found', message: 'Software not found.' });
+      }
+      if (sw.pricingMode === 'paid_download' && sw.price > 0) {
+        return res.status(400).json({
+          error: 'paid_software',
+          message: 'Use your purchased license key to review this paid software.',
+        });
+      }
+
+      const token = await getFirebaseAdminAccessToken();
+      const cfg = getFirebasePublicConfig();
+      if (!token || !cfg.projectId) {
+        return res.status(503).json({
+          error: 'service_unavailable',
+          message: 'Review passkey service is temporarily unavailable.',
+        });
+      }
+
+      const code = generateFreeReviewToken();
+      const nowMs = Date.now();
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        cfg.projectId
+      )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/reviewTokens/${encodeURIComponent(
+        code
+      )}`;
+
+      try {
+        const resp = await fetch(url, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            fields: {
+              token: { stringValue: code },
+              softwareId: { stringValue: sw.id },
+              softwareName: { stringValue: sw.name.slice(0, 120) },
+              used: { booleanValue: false },
+              createdAtMs: { integerValue: String(nowMs) },
+            },
+          }),
+          signal: AbortSignal.timeout(4000),
+        });
+        if (!resp.ok) {
+          return res.status(500).json({
+            error: 'token_save_failed',
+            message: 'Could not generate a review passkey right now.',
+          });
+        }
+        return res.json({ ok: true, token: code });
+      } catch {
+        return res.status(500).json({
+          error: 'token_save_failed',
+          message: 'Could not generate a review passkey right now.',
+        });
+      }
+    }
+  );
+
+  // Public cached reviews list (no raw emails, no passkeys, no dates exposed)
+  app.get('/api/reviews', publicApiLimiter, async (req, res) => {
+    const softwareId = String(req.query.softwareId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(softwareId)) {
+      return res.status(400).json({ error: 'invalid_software', message: 'Invalid software ID.' });
+    }
+    const page = Math.max(1, Math.floor(Number(req.query.page) || 1));
+    const limit = Math.max(1, Math.min(30, Math.floor(Number(req.query.limit) || 10)));
+
+    try {
+      const all = await loadAllReviewsCached(false);
+      const { published, ratingAvg, ratingCount, distribution } = computeSoftwareReviewStats(
+        all,
+        softwareId
+      );
+      const start = (page - 1) * limit;
+      const slice = published.slice(start, start + limit).map(toPublicReview);
+      return res.json({
+        ok: true,
+        softwareId,
+        ratingAvg,
+        ratingCount,
+        distribution,
+        reviews: slice,
+        total: ratingCount,
+        page,
+        hasMore: start + slice.length < ratingCount,
+      });
+    } catch {
+      return res.json({
+        ok: true,
+        softwareId,
+        ratingAvg: 0,
+        ratingCount: 0,
+        distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 },
+        reviews: [],
+        total: 0,
+        page,
+        hasMore: false,
+      });
+    }
+  });
+
+  // Submit a passkey- or license-verified customer review
+  app.post(
+    '/api/reviews/submit',
+    publicApiLimiter,
+    express.json({ limit: '16kb' }),
+    async (req, res) => {
+      const softwareId = String(req.body?.softwareId || '').trim();
+      const reviewerName = String(req.body?.reviewerName || '').trim().slice(0, 80);
+      const reviewerEmail = String(req.body?.reviewerEmail || '').trim().toLowerCase().slice(0, 200);
+      const comment = String(req.body?.comment || '').trim().slice(0, 1500);
+      const rating = Math.round(Number(req.body?.rating));
+      const rawPasskey = String(req.body?.passkey || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9-]/g, '');
+
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(softwareId)) {
+        return res.status(400).json({ error: 'invalid_software', message: 'Invalid software ID.' });
+      }
+      if (reviewerName.length < 2) {
+        return res.status(400).json({ error: 'invalid_name', message: 'Please enter your name (at least 2 characters).' });
+      }
+      if (reviewerEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(reviewerEmail)) {
+        return res.status(400).json({ error: 'invalid_email', message: 'Please enter a valid email address or leave it blank.' });
+      }
+      if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+        return res.status(400).json({ error: 'invalid_rating', message: 'Please choose a star rating between 1 and 5.' });
+      }
+      if (comment.length < 5) {
+        return res.status(400).json({ error: 'invalid_comment', message: 'Please write at least 5 characters for your review.' });
+      }
+      if (!/^[A-Z0-9-]{8,64}$/.test(rawPasskey)) {
+        return res.status(400).json({
+          error: 'invalid_passkey',
+          message: 'Please enter a valid License Key or Free Download Review Passkey.',
+        });
+      }
+
+      const sw = await fetchSoftwareDocFresh(softwareId);
+      if (!sw || sw.status !== 'active') {
+        return res.status(404).json({ error: 'not_found', message: 'Software not found.' });
+      }
+
+      const token = await getFirebaseAdminAccessToken();
+      const cfg = getFirebasePublicConfig();
+      if (!token || !cfg.projectId) {
+        return res.status(503).json({
+          error: 'service_unavailable',
+          message: 'Reviews service is temporarily unavailable. Please try again shortly.',
+        });
+      }
+
+      const docRoot = `projects/${cfg.projectId}/databases/${cfg.databaseId}/documents`;
+      const baseUrl = `https://firestore.googleapis.com/v1/${docRoot}`;
+
+      return withReviewKeyLock(rawPasskey, async () => {
+        const isFreeToken = rawPasskey.startsWith('TP-REV-');
+        let sourceType: 'paid_license' | 'free_passkey' = isFreeToken ? 'free_passkey' : 'paid_license';
+        let verified = false;
+        let freeTokenToMarkUsed = false;
+
+        if (isFreeToken) {
+          const tokRes = await fetch(`${baseUrl}/reviewTokens/${encodeURIComponent(rawPasskey)}`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(4000),
+          });
+          if (!tokRes.ok) {
+            return res.status(400).json({
+              error: 'passkey_not_found',
+              message: 'This review passkey was not found. Download the free version to get a passkey.',
+            });
+          }
+          const tokJson = (await tokRes.json()) as { fields?: Record<string, FirestoreRestValue> };
+          const tf = tokJson.fields;
+          if (!tf) {
+            return res.status(400).json({ error: 'passkey_not_found', message: 'Invalid review passkey.' });
+          }
+          if (tf.used?.booleanValue === true) {
+            return res.status(409).json({
+              error: 'passkey_used',
+              message: 'This free review passkey has already been used.',
+            });
+          }
+          const tokenSwId = String(tf.softwareId?.stringValue || '').trim();
+          if (tokenSwId && tokenSwId !== softwareId) {
+            const ownerSwMeta = await fetchPublicSoftwareMeta(tokenSwId);
+            const suggestedName = ownerSwMeta?.name || tokenSwId;
+            return res.status(400).json({
+              error: 'passkey_mismatch',
+              message: `This review passkey does not belong to "${sw.name}". It belongs to "${suggestedName}". Please submit your review on that app's page.`,
+              suggestedSoftware: {
+                id: tokenSwId,
+                name: suggestedName,
+              },
+            });
+          }
+          sourceType = 'free_passkey';
+          verified = false;
+          freeTokenToMarkUsed = true;
+        } else {
+          const lic = await fetchLicenseDoc(rawPasskey, { bypassCache: true });
+          if (!lic) {
+            return res.status(400).json({
+              error: 'license_not_found',
+              message: 'License key not found. Check your key or use a free download review passkey.',
+            });
+          }
+          const statusOk = lic.status === 'verified' || (lic.status === 'provisional' && lic.graceUntilMs > Date.now());
+          if (!statusOk) {
+            return res.status(403).json({
+              error: 'license_inactive',
+              message: 'Only active/verified license keys can submit verified reviews.',
+            });
+          }
+          // Match exact software OR connected/integrated apps (shared licenseGroupId or linkedSoftwareIds)
+          let matchesSw = lic.softwareId === softwareId;
+          let licSwMeta: PublicSoftwareMeta | null = null;
+          if (!matchesSw) {
+            const [fetchedLicSw, targetSwMeta] = await Promise.all([
+              fetchPublicSoftwareMeta(lic.softwareId),
+              fetchPublicSoftwareMeta(softwareId),
+            ]);
+            licSwMeta = fetchedLicSw;
+            const sameGroup =
+              Boolean(licSwMeta?.licenseGroupId) &&
+              Boolean(targetSwMeta?.licenseGroupId) &&
+              licSwMeta?.licenseGroupId === targetSwMeta?.licenseGroupId;
+            const directlyLinked =
+              Boolean(licSwMeta?.linkedSoftwareIds?.includes(softwareId)) ||
+              Boolean(targetSwMeta?.linkedSoftwareIds?.includes(lic.softwareId));
+            if (sameGroup || directlyLinked) {
+              matchesSw = true;
+            }
+          }
+          if (!matchesSw) {
+            const suggestedName = licSwMeta?.name || lic.softwareName || lic.softwareId;
+            return res.status(400).json({
+              error: 'license_mismatch',
+              message: `This license key does not belong to "${sw.name}". It belongs to "${suggestedName}". Please submit your review on that app's page.`,
+              suggestedSoftware: {
+                id: lic.softwareId,
+                name: suggestedName,
+              },
+            });
+          }
+
+          const allExisting = await loadAllReviewsCached(false);
+          const usedCount = allExisting.filter((r) => r.passkeyRef === rawPasskey).length;
+          if (usedCount >= 3) {
+            return res.status(409).json({
+              error: 'review_limit_reached',
+              message: 'This license key has already reached the maximum limit of 3 reviews.',
+            });
+          }
+          sourceType = 'paid_license';
+          verified = lic.status === 'verified';
+        }
+
+        const nowMs = Date.now();
+        const reviewId = `rev_${nowMs}_${crypto.randomBytes(4).toString('hex')}`;
+        const maskedEmail = maskReviewerEmail(reviewerEmail);
+        const avatarSeed = `${reviewerName.toLowerCase()}|${maskedEmail || reviewId}`;
+
+        const fields: Record<string, FirestoreRestValue> = {
+          softwareId: { stringValue: sw.id },
+          softwareName: { stringValue: sw.name.slice(0, 120) },
+          reviewerName: { stringValue: reviewerName },
+          reviewerEmail: { stringValue: reviewerEmail },
+          maskedEmail: { stringValue: maskedEmail },
+          rating: { integerValue: String(rating) },
+          comment: { stringValue: comment },
+          avatarSeed: { stringValue: avatarSeed.slice(0, 80) },
+          sourceType: { stringValue: sourceType },
+          passkeyRef: { stringValue: rawPasskey },
+          verified: { booleanValue: verified },
+          status: { stringValue: 'published' },
+          adminReply: { stringValue: '' },
+          createdAtMs: { integerValue: String(nowMs) },
+          updatedAtMs: { integerValue: String(nowMs) },
+        };
+
+        const saveRes = await fetch(`${baseUrl}/reviews/${encodeURIComponent(reviewId)}`, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ fields }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!saveRes.ok) {
+          return res.status(500).json({
+            error: 'save_failed',
+            message: 'Could not save your review right now. Please try again.',
+          });
+        }
+
+        if (freeTokenToMarkUsed) {
+          await fetch(
+            `${baseUrl}/reviewTokens/${encodeURIComponent(
+              rawPasskey
+            )}?updateMask.fieldPaths=used&updateMask.fieldPaths=usedByReviewId`,
+            {
+              method: 'PATCH',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                fields: {
+                  used: { booleanValue: true },
+                  usedByReviewId: { stringValue: reviewId },
+                },
+              }),
+              signal: AbortSignal.timeout(4000),
+            }
+          ).catch(() => {});
+        }
+
+        const newDoc: StoredReviewDoc = {
+          id: reviewId,
+          softwareId: sw.id,
+          softwareName: sw.name.slice(0, 120),
+          reviewerName,
+          reviewerEmail,
+          maskedEmail,
+          rating,
+          comment,
+          avatarSeed: avatarSeed.slice(0, 80),
+          sourceType,
+          passkeyRef: rawPasskey,
+          verified,
+          status: 'published',
+          adminReply: '',
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+        };
+
+        if (reviewsCache) {
+          reviewsCache.items = [newDoc, ...reviewsCache.items.filter((r) => r.id !== reviewId)];
+        } else {
+          reviewsCache = { expiresAtMs: Date.now() + REVIEWS_CACHE_TTL_MS, items: [newDoc] };
+        }
+
+        const { ratingAvg, ratingCount, distribution } = computeSoftwareReviewStats(
+          reviewsCache.items,
+          sw.id
+        );
+        return res.json({
+          ok: true,
+          review: toPublicReview(newDoc),
+          ratingAvg,
+          ratingCount,
+          distribution,
+        });
+      });
+    }
+  );
+
+  // Admin & Moderator: list all reviews (includes full email, passkeyRef, date, status)
+  app.get('/api/admin/reviews', adminApiLimiter, requireAdminMiddleware, async (req, res) => {
+    const refresh = String(req.query.refresh || '') === '1';
+    try {
+      const items = await loadAllReviewsCached(refresh);
+      return res.json({ ok: true, reviews: items });
+    } catch {
+      return res.status(500).json({ error: 'load_failed', message: 'Could not load reviews.' });
+    }
+  });
+
+  // Admin & Moderator: publish/hide or reply to a review
+  app.patch(
+    '/api/admin/reviews/:reviewId',
+    adminApiLimiter,
+    requireAdminMiddleware,
+    express.json({ limit: '8kb' }),
+    async (req, res) => {
+      const reviewId = String(req.params.reviewId || '').trim();
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(reviewId)) {
+        return res.status(400).json({ error: 'invalid_id', message: 'Invalid review ID.' });
+      }
+      const hasStatus = req.body?.status === 'published' || req.body?.status === 'hidden';
+      const hasReply = typeof req.body?.adminReply === 'string';
+      if (!hasStatus && !hasReply) {
+        return res.status(400).json({ error: 'nothing_to_update', message: 'No valid update field provided.' });
+      }
+
+      const token = await getFirebaseAdminAccessToken();
+      const cfg = getFirebasePublicConfig();
+      if (!token || !cfg.projectId) {
+        return res.status(503).json({ error: 'service_unavailable', message: 'Firebase service unavailable.' });
+      }
+
+      const all = await loadAllReviewsCached(false);
+      const existing = all.find((r) => r.id === reviewId);
+      if (!existing) {
+        return res.status(404).json({ error: 'not_found', message: 'Review not found.' });
+      }
+
+      const nowMs = Date.now();
+      const mask: string[] = ['updatedAtMs'];
+      const fields: Record<string, FirestoreRestValue> = {
+        updatedAtMs: { integerValue: String(nowMs) },
+      };
+      const nextStatus = hasStatus ? (req.body.status as 'published' | 'hidden') : existing.status;
+      const nextReply = hasReply ? String(req.body.adminReply).trim().slice(0, 1000) : existing.adminReply;
+
+      if (hasStatus) {
+        mask.push('status');
+        fields.status = { stringValue: nextStatus };
+      }
+      if (hasReply) {
+        mask.push('adminReply');
+        fields.adminReply = { stringValue: nextReply };
+      }
+
+      const queryMask = mask.map((m) => `updateMask.fieldPaths=${encodeURIComponent(m)}`).join('&');
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        cfg.projectId
+      )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/reviews/${encodeURIComponent(
+        reviewId
+      )}?${queryMask}`;
+
+      const resp = await fetch(url, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ fields }),
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!resp.ok) {
+        return res.status(500).json({ error: 'update_failed', message: 'Could not update review.' });
+      }
+
+      const updatedDoc: StoredReviewDoc = {
+        ...existing,
+        status: nextStatus,
+        adminReply: nextReply,
+        updatedAtMs: nowMs,
+      };
+      if (reviewsCache) {
+        reviewsCache.items = reviewsCache.items.map((r) => (r.id === reviewId ? updatedDoc : r));
+      }
+      return res.json({ ok: true, review: updatedDoc });
+    }
+  );
+
+  // Admin & Moderator: delete a review
+  app.delete(
+    '/api/admin/reviews/:reviewId',
+    adminApiLimiter,
+    requireAdminMiddleware,
+    async (req, res) => {
+      const reviewId = String(req.params.reviewId || '').trim();
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(reviewId)) {
+        return res.status(400).json({ error: 'invalid_id', message: 'Invalid review ID.' });
+      }
+      const token = await getFirebaseAdminAccessToken();
+      const cfg = getFirebasePublicConfig();
+      if (!token || !cfg.projectId) {
+        return res.status(503).json({ error: 'service_unavailable', message: 'Firebase service unavailable.' });
+      }
+
+      const all = await loadAllReviewsCached(false);
+      const existing = all.find((r) => r.id === reviewId);
+
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        cfg.projectId
+      )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/reviews/${encodeURIComponent(
+        reviewId
+      )}`;
+      const resp = await fetch(url, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!resp.ok && resp.status !== 404) {
+        return res.status(500).json({ error: 'delete_failed', message: 'Could not delete review.' });
+      }
+
+      if (reviewsCache) {
+        reviewsCache.items = reviewsCache.items.filter((r) => r.id !== reviewId);
+      }
+      return res.json({ ok: true, deletedReview: existing || null });
+    }
+  );
+
+  // Owner restore helper: re-create a deleted review from audit log snapshot
+  app.post(
+    '/api/admin/reviews/restore',
+    adminApiLimiter,
+    requireOwnerMiddleware,
+    express.json({ limit: '16kb' }),
+    async (req, res) => {
+      const r = req.body?.review;
+      if (!r || typeof r.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(r.id)) {
+        return res.status(400).json({ error: 'invalid_review', message: 'Invalid review snapshot.' });
+      }
+      const token = await getFirebaseAdminAccessToken();
+      const cfg = getFirebasePublicConfig();
+      if (!token || !cfg.projectId) {
+        return res.status(503).json({ error: 'service_unavailable', message: 'Firebase service unavailable.' });
+      }
+
+      const restored: StoredReviewDoc = {
+        id: r.id,
+        softwareId: String(r.softwareId || '').slice(0, 128),
+        softwareName: String(r.softwareName || '').slice(0, 120),
+        reviewerName: String(r.reviewerName || 'User').slice(0, 80),
+        reviewerEmail: String(r.reviewerEmail || '').slice(0, 200),
+        maskedEmail: String(r.maskedEmail || maskReviewerEmail(r.reviewerEmail)).slice(0, 120),
+        rating: Math.max(1, Math.min(5, Math.round(Number(r.rating) || 5))),
+        comment: String(r.comment || '').slice(0, 1500),
+        avatarSeed: String(r.avatarSeed || r.id).slice(0, 80),
+        sourceType: r.sourceType === 'paid_license' ? 'paid_license' : 'free_passkey',
+        passkeyRef: String(r.passkeyRef || 'RESTORED').slice(0, 80),
+        verified: Boolean(r.verified),
+        status: r.status === 'hidden' ? 'hidden' : 'published',
+        adminReply: String(r.adminReply || '').slice(0, 1000),
+        createdAtMs: Math.max(0, Math.floor(Number(r.createdAtMs) || Date.now())),
+        updatedAtMs: Date.now(),
+      };
+
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        cfg.projectId
+      )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/reviews/${encodeURIComponent(
+        restored.id
+      )}`;
+      const resp = await fetch(url, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          fields: {
+            softwareId: { stringValue: restored.softwareId },
+            softwareName: { stringValue: restored.softwareName },
+            reviewerName: { stringValue: restored.reviewerName },
+            reviewerEmail: { stringValue: restored.reviewerEmail },
+            maskedEmail: { stringValue: restored.maskedEmail },
+            rating: { integerValue: String(restored.rating) },
+            comment: { stringValue: restored.comment },
+            avatarSeed: { stringValue: restored.avatarSeed },
+            sourceType: { stringValue: restored.sourceType },
+            passkeyRef: { stringValue: restored.passkeyRef },
+            verified: { booleanValue: restored.verified },
+            status: { stringValue: restored.status },
+            adminReply: { stringValue: restored.adminReply },
+            createdAtMs: { integerValue: String(restored.createdAtMs) },
+            updatedAtMs: { integerValue: String(restored.updatedAtMs) },
+          },
+        }),
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!resp.ok) {
+        return res.status(500).json({ error: 'restore_failed', message: 'Could not restore review.' });
+      }
+      if (reviewsCache) {
+        reviewsCache.items = [restored, ...reviewsCache.items.filter((x) => x.id !== restored.id)].sort(
+          (a, b) => b.createdAtMs - a.createdAtMs
+        );
+      }
+      return res.json({ ok: true, review: restored });
+    }
+  );
+
   // Check if GitHub Releases storage is configured on server
   app.get('/api/github/status', publicApiLimiter, (_req, res) => {
     const cfg = getGitHubConfig();
@@ -4390,7 +5167,9 @@ ${xmlEntries}
         const safeDesc = escapeHtmlAttr(desc);
         const safeAlt = escapeHtmlAttr(`${softwareItem.name} logo`);
 
-        const schemaJson = JSON.stringify({
+        const reviewItemsForSeo = await loadAllReviewsCached(false).catch(() => []);
+        const seoReviewStats = computeSoftwareReviewStats(reviewItemsForSeo, softwareItem.id);
+        const schemaObj: Record<string, unknown> = {
           '@context': 'https://schema.org',
           '@type': 'SoftwareApplication',
           name: softwareItem.name,
@@ -4416,7 +5195,28 @@ ${xmlEntries}
             interactionType: 'https://schema.org/DownloadAction',
             userInteractionCount: softwareItem.downloadsCount,
           },
-        }).replace(/<\/script/gi, '<\\/script');
+        };
+        if (seoReviewStats.ratingCount > 0) {
+          schemaObj.aggregateRating = {
+            '@type': 'AggregateRating',
+            ratingValue: seoReviewStats.ratingAvg,
+            reviewCount: seoReviewStats.ratingCount,
+            bestRating: 5,
+            worstRating: 1,
+          };
+          schemaObj.review = seoReviewStats.published.slice(0, 5).map((r) => ({
+            '@type': 'Review',
+            author: { '@type': 'Person', name: r.reviewerName },
+            reviewRating: {
+              '@type': 'Rating',
+              ratingValue: r.rating,
+              bestRating: 5,
+              worstRating: 1,
+            },
+            reviewBody: r.comment,
+          }));
+        }
+        const schemaJson = JSON.stringify(schemaObj).replace(/<\/script/gi, '<\\/script');
 
         // Semantic SSR content inside #root so Googlebot & AI crawlers read full details immediately; React replaces #root cleanly on load.
         const ssrFallbackHtml = `<main style="max-width:960px;margin:0 auto;padding:24px;font-family:sans-serif"><h1>${escapeHtmlAttr(

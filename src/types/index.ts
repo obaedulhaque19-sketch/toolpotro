@@ -217,7 +217,7 @@ export interface ModeratorRecord {
 export interface AuditLogEntry {
   id: string;
   action: string;
-  targetType: 'software' | 'order' | 'license' | 'coupon' | 'sms';
+  targetType: 'software' | 'order' | 'license' | 'coupon' | 'sms' | 'review';
   targetId: string;
   targetLabel: string;
   actorUid: string;
@@ -231,5 +231,42 @@ export interface AuditLogEntry {
   reviewedAtMs?: number;
   restoredAtMs?: number;
   createdAt?: Timestamp | Date | string;
+}
+
+export type ReviewSourceType = 'paid_license' | 'free_passkey';
+export type ReviewStatus = 'published' | 'hidden';
+
+export interface SoftwareReviewPublic {
+  id: string;
+  softwareId: string;
+  reviewerName: string;
+  maskedEmail: string;
+  rating: number;
+  comment: string;
+  avatarSeed: string;
+  sourceType: ReviewSourceType;
+  verified: boolean;
+  adminReply?: string;
+}
+
+export interface SoftwareReviewAdmin extends SoftwareReviewPublic {
+  softwareName: string;
+  reviewerEmail: string;
+  passkeyRef: string;
+  status: ReviewStatus;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface ReviewsSummaryResponse {
+  ok: boolean;
+  softwareId: string;
+  ratingAvg: number;
+  ratingCount: number;
+  distribution: Record<string, number>;
+  reviews: SoftwareReviewPublic[];
+  total: number;
+  page: number;
+  hasMore: boolean;
 }
 
