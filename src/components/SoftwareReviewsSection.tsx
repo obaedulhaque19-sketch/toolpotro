@@ -149,6 +149,7 @@ export function SoftwareReviewsSection({
 
   const formRef = useRef<HTMLFormElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const successBannerRef = useRef<HTMLDivElement | null>(null);
 
   const [reviews, setReviews] = useState<SoftwareReviewPublic[]>([]);
   const [ratingAvg, setRatingAvg] = useState(0);
@@ -318,7 +319,11 @@ export function SoftwareReviewsSection({
       if (passkey.trim().toUpperCase().startsWith('TP-REV-')) {
         setPasskey('');
       }
+      setShowForm(false);
       setSubmitSuccess(true);
+      window.setTimeout(() => {
+        successBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 80);
     } catch {
       setSubmitError('Network error while submitting your review.');
     } finally {
@@ -415,8 +420,8 @@ export function SoftwareReviewsSection({
         </div>
       </div>
 
-      {/* Review Submission Form */}
-      {showForm && (
+      {/* Review Submission Form (expanded) OR Quick-Review Composer (compact, matching desired layout) */}
+      {showForm ? (
         <form
           ref={formRef}
           onSubmit={handleSubmit}
@@ -551,13 +556,6 @@ export function SoftwareReviewsSection({
             </div>
           )}
 
-          {submitSuccess && (
-            <div className="flex items-start gap-2 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/90 dark:bg-emerald-950/35 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{c.successMsg}</span>
-            </div>
-          )}
-
           <div className="flex justify-end">
             <button
               type="submit"
@@ -569,6 +567,59 @@ export function SoftwareReviewsSection({
             </button>
           </div>
         </form>
+      ) : (
+        <div className="rounded-xl border border-dashed border-teal-700/30 dark:border-[#10d9a0]/35 bg-white/85 dark:bg-[#061519]/85 p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-teal-600/12 dark:bg-[#10d9a0]/15 border border-teal-700/15 dark:border-[#10d9a0]/25 flex items-center justify-center shrink-0">
+                <MessageSquarePlus className="w-4.5 h-4.5 text-[#0d9488] dark:text-[#2ee6b8]" />
+              </div>
+              <div className="min-w-0">
+                <p className="font-display text-sm font-bold text-[#062326] dark:text-white">
+                  {c.quickPromptTitle}
+                </p>
+                <div className="flex items-center gap-0.5 mt-0.5">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => openAndFocusForm(n)}
+                      aria-label={`Rate ${n} stars`}
+                      className="p-0.5 cursor-pointer transition-transform hover:scale-115"
+                    >
+                      <Star className="w-4 h-4 text-amber-400/75 hover:text-amber-500 hover:fill-amber-400 transition-colors" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => openAndFocusForm()}
+            className="w-full h-11 px-4 rounded-xl border border-teal-900/15 dark:border-teal-500/25 bg-[#f7fcfa] hover:bg-white dark:bg-[#081a1f] dark:hover:bg-[#0c2329] text-left flex items-center justify-between gap-3 transition-all cursor-pointer group"
+          >
+            <span className="text-xs sm:text-sm text-[#2c595d]/80 dark:text-teal-200/65 truncate">
+              {c.quickPromptPlaceholder}
+            </span>
+            <span className="h-7 px-3 rounded-lg bg-[#0d9488] group-hover:bg-[#0f766e] dark:bg-[#10d9a0] dark:group-hover:bg-[#2ee6b8] text-white dark:text-slate-950 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 transition-colors">
+              <Send className="w-3 h-3" />
+              <span>{c.quickPromptBtn}</span>
+            </span>
+          </button>
+        </div>
+      )}
+
+      {/* Thank You Banner (shown cleanly between quick-composer and published reviews after submit) */}
+      {submitSuccess && (
+        <div
+          ref={successBannerRef}
+          className="flex items-center gap-2 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/95 dark:bg-emerald-950/40 px-4 py-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{c.successMsg}</span>
+        </div>
       )}
 
       {/* Published Reviews List (no public dates shown; masked email + geometric symbol avatar) */}
@@ -659,49 +710,6 @@ export function SoftwareReviewsSection({
           )}
         </div>
       )}
-
-      {/* Inviting Bottom Quick-Review Composer (encourages users to add a review/comment directly from the bottom too) */}
-      <div className="rounded-xl border border-dashed border-teal-700/30 dark:border-[#10d9a0]/35 bg-white/85 dark:bg-[#061519]/85 p-4 sm:p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-teal-600/12 dark:bg-[#10d9a0]/15 border border-teal-700/15 dark:border-[#10d9a0]/25 flex items-center justify-center shrink-0">
-              <MessageSquarePlus className="w-4.5 h-4.5 text-[#0d9488] dark:text-[#2ee6b8]" />
-            </div>
-            <div className="min-w-0">
-              <p className="font-display text-sm font-bold text-[#062326] dark:text-white">
-                {c.quickPromptTitle}
-              </p>
-              <div className="flex items-center gap-0.5 mt-0.5">
-                {[1, 2, 3, 4, 5].map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    onClick={() => openAndFocusForm(n)}
-                    aria-label={`Rate ${n} stars`}
-                    className="p-0.5 cursor-pointer transition-transform hover:scale-115"
-                  >
-                    <Star className="w-4 h-4 text-amber-400/75 hover:text-amber-500 hover:fill-amber-400 transition-colors" />
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => openAndFocusForm()}
-          className="w-full h-11 px-4 rounded-xl border border-teal-900/15 dark:border-teal-500/25 bg-[#f7fcfa] hover:bg-white dark:bg-[#081a1f] dark:hover:bg-[#0c2329] text-left flex items-center justify-between gap-3 transition-all cursor-pointer group"
-        >
-          <span className="text-xs sm:text-sm text-[#2c595d]/80 dark:text-teal-200/65 truncate">
-            {c.quickPromptPlaceholder}
-          </span>
-          <span className="h-7 px-3 rounded-lg bg-[#0d9488] group-hover:bg-[#0f766e] dark:bg-[#10d9a0] dark:group-hover:bg-[#2ee6b8] text-white dark:text-slate-950 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 transition-colors">
-            <Send className="w-3 h-3" />
-            <span>{c.quickPromptBtn}</span>
-          </span>
-        </button>
-      </div>
     </section>
   );
 }
